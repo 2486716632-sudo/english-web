@@ -13,7 +13,7 @@ export interface NewReadingVocabItem {
   word: string
   type: string
   partOfSpeech: string | null
-  /** 既有管线显式写入 null（音标由后续 `/api/reading/[id]/vocab` 流程补齐）。 */
+  /** 既有管线显式写入 null（文章详情读取时回退查音标）。 */
   phonetic: string | null
   definition: string
   contextSentence: string
