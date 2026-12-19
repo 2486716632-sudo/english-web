@@ -13,6 +13,7 @@ import fs from 'fs'
 import { PrismaClient } from '../src/generated/prisma/client'
 import { PrismaNeon } from '@prisma/adapter-neon'
 import { EdgeTTS } from 'node-edge-tts'
+import { requireMaintenanceDatabaseUrl } from './maintenance-database.cjs'
 
 const AUDIO_DIR = path.join(__dirname, '..', 'public', 'listening')
 const VOICE_MAP: Record<string, string> = {
@@ -27,9 +28,10 @@ async function ensureDir(dir: string) {
 }
 
 async function main() {
+  const databaseUrl = requireMaintenanceDatabaseUrl()
   ensureDir(AUDIO_DIR)
 
-  const adapter = new PrismaNeon({ connectionString: process.env.DATABASE_URL! })
+  const adapter = new PrismaNeon({ connectionString: databaseUrl })
   const prisma = new PrismaClient({ adapter })
 
   // Get all scenes that have lines without audio
@@ -93,4 +95,7 @@ async function main() {
   await prisma.$disconnect()
 }
 
-main().catch(console.error)
+main().catch((error) => {
+  console.error(error)
+  process.exitCode = 1
+})

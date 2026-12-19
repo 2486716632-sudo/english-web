@@ -5,8 +5,9 @@
  * Usage: node -r dotenv/config scripts/translate-titles-raw.js
  */
 const { Pool } = require('@neondatabase/serverless');
+const { requireMaintenanceDatabaseUrl } = require('./maintenance-database.cjs');
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const pool = new Pool({ connectionString: requireMaintenanceDatabaseUrl() });
 const DEEPSEEK_API_KEY = process.env.DEEPSEEK_API_KEY;
 const DEEPSEEK_BASE = process.env.DEEPSEEK_BASE || 'https://api.deepseek.com';
 

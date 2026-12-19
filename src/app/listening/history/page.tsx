@@ -53,15 +53,6 @@ export default function HistoryPage() {
   const [scenes, setScenes] = useState<SceneItem[]>(historyCache)
   const [loading, setLoading] = useState(historyCache.length === 0)
 
-  // Auto-cleanup history older than 10 days (once per browser)
-  useEffect(() => {
-    const lastCleanup = localStorage.getItem('listening-history-cleanup')
-    if (lastCleanup && Date.now() - Number(lastCleanup) < 10 * 24 * 60 * 60 * 1000) return
-    fetch('/api/history/cleanup?type=listening', { method: 'POST' })
-      .then(() => localStorage.setItem('listening-history-cleanup', String(Date.now())))
-      .catch(() => {}) // best-effort
-  }, [])
-
   useEffect(() => {
     if (historyCache.length > 0) return // use cached data instantly
     async function load() {

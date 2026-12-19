@@ -53,15 +53,6 @@ export default function ReadingHistoryPage() {
   const [showZh, setShowZh] = useState<Record<number, boolean>>({})
   const restoredRef = useRef(false)
 
-  // Auto-cleanup history older than 10 days (once per browser)
-  useEffect(() => {
-    const lastCleanup = localStorage.getItem('reading-history-cleanup')
-    if (lastCleanup && Date.now() - Number(lastCleanup) < 10 * 24 * 60 * 60 * 1000) return
-    fetch('/api/history/cleanup?type=reading', { method: 'POST' })
-      .then(() => localStorage.setItem('reading-history-cleanup', String(Date.now())))
-      .catch(() => {})
-  }, [])
-
   // Read + clear module-level scroll var (fresh entry = no restore)
   const [savedScroll] = useState(() => {
     const v = _hisScroll

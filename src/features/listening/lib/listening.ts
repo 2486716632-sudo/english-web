@@ -4,7 +4,7 @@
  * 包含：DeepSeek 场景生成、子类定义查询、补货逻辑
  */
 
-import { prisma } from '@/lib/prisma'
+import type { PrismaClient } from '@/generated/prisma/client'
 import { getSystemPrompt } from './listening-prompts'
 import { EdgeTTS } from 'node-edge-tts'
 import fs from 'fs'
@@ -198,6 +198,11 @@ Generate the full content now.`
 
 // ============ 数据库写入 ============
 
+type SceneWriter = {
+  listeningScene: Pick<PrismaClient['listeningScene'], 'create'>
+  listeningLine: Pick<PrismaClient['listeningLine'], 'update'>
+}
+
 /**
  * 将生成的场景数据写入数据库。
  * 支持 A/B 对话、C1 叙述、C2 访谈三种格式。
@@ -208,6 +213,7 @@ export async function saveScene(
   generated: GeneratedScene,
   difficulty: string = 'intermediate',
   dialogueType?: string,
+  client?: SceneWriter,
 ): Promise<{ id: string } | null> {
   const lineCount = generated.lines.length
   // 每行按 ~6 秒估算
@@ -218,6 +224,7 @@ export async function saveScene(
   const speakersCount = isC1 ? 1 : 2
 
   try {
+    const prisma = client ?? (await import('@/lib/prisma')).prisma
     const scene = await prisma.listeningScene.create({
       data: {
         categoryId,
@@ -296,6 +303,8 @@ export async function refillSubCategory(subCategoryId: string): Promise<{
     return { refilled: false, newSceneId: null, reason: 'Subcategory not found' }
   }
 
+  const { prisma } = await import('@/lib/prisma')
+
   // 查询该子类现有场景数量
   const totalCount = await prisma.listeningScene.count({
     where: { subcategoryId: subCategoryId },
@@ -355,7 +364,7 @@ export async function refillSubCategory(subCategoryId: string): Promise<{
   const difficulty = sub.dialogueType === 'C1' || sub.dialogueType === 'C2' ? 'advanced' : 'intermediate'
 
   // 保存
-  const saved = await saveScene(subCategoryId, catId, generated, difficulty, sub.dialogueType)
+  const saved = await saveScene(subCategoryId, catId, generated, difficulty, sub.dialogueType, prisma)
   if (!saved) {
     return { refilled: false, newSceneId: null, reason: 'Save failed' }
   }

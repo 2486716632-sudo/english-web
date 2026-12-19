@@ -12,6 +12,9 @@
 
 # testing
 /coverage
+/test-results/
+/playwright-report/
+/.local-audit/
 
 # next.js
 /.next/
@@ -69,3 +72,7 @@ prisma/ecdict/stardict.db
 
 # project docs (local only, not for public repo)
 /VISION.md
+
+/.coach-local/
+
+/.books-local/

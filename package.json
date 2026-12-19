@@ -3,12 +3,13 @@
 	"version": "0.1.0",
 	"private": true,
 	"scripts": {
-		"dev": "next dev",
+		"dev": "next dev --hostname 127.0.0.1",
 		"build": "next build",
-		"start": "next start",
+		"start": "next start --hostname 127.0.0.1",
 		"lint": "eslint",
 		"test": "vitest run",
 		"test:watch": "vitest",
+		"db:migrate:deploy": "prisma migrate deploy --config prisma.maintenance.config.ts",
 		"seed": "tsx prisma/seed.ts",
 		"push:reading": "tsx scripts/reading-push.ts",
 		"postinstall": "prisma generate"

@@ -4,8 +4,9 @@ import { PrismaClient } from '../src/generated/prisma/client'
 import { PrismaNeon } from '@prisma/adapter-neon'
 import path from 'path'
 import fs from 'fs'
+import { requireMaintenanceDatabaseUrl } from './maintenance-database.cjs'
 
-const adapter = new PrismaNeon({ connectionString: process.env.DATABASE_URL! })
+const adapter = new PrismaNeon({ connectionString: requireMaintenanceDatabaseUrl() })
 const p = new PrismaClient({ adapter })
 const AUDIO_DIR = path.join(process.cwd(), 'public', 'listening')
 
