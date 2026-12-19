@@ -12,6 +12,7 @@
 import 'dotenv/config'
 import { PrismaClient } from '../src/generated/prisma/client'
 import { PrismaNeon } from '@prisma/adapter-neon'
+import { requireMaintenanceDatabaseUrl } from './maintenance-database.cjs'
 import {
   getAllSubCategories,
   generateScene,
@@ -22,7 +23,7 @@ import {
 // ============ 主流程 ============
 
 async function main() {
-  const adapter = new PrismaNeon({ connectionString: process.env.DATABASE_URL! })
+  const adapter = new PrismaNeon({ connectionString: requireMaintenanceDatabaseUrl() })
   const prisma = new PrismaClient({ adapter })
 
   const subs = getAllSubCategories()
@@ -91,7 +92,7 @@ async function main() {
       // 难度：C 类知识默认 advanced，其他 intermediate
       const difficulty = sub.dialogueType === 'C1' || sub.dialogueType === 'C2' ? 'advanced' : 'intermediate'
 
-      const saved = await saveScene(sub.id, catId, generated, difficulty, sub.dialogueType)
+      const saved = await saveScene(sub.id, catId, generated, difficulty, sub.dialogueType, prisma)
       if (!saved) {
         console.error(`  ❌ Failed to save "${generated.title}"`)
         totalFailed++

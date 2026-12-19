@@ -26,5 +26,7 @@ jobs:
         run: npx tsx scripts/reading-push.ts
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          MAINTENANCE_DATABASE_URL: ${{ secrets.MAINTENANCE_DATABASE_URL }}
+          MAINTENANCE_DATABASE_TARGET: ${{ vars.MAINTENANCE_DATABASE_TARGET }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           MAX_PER_RUN: ${{ vars.MAX_PER_RUN }}

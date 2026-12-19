@@ -114,7 +114,6 @@ export default function ReadingDetailPage({ params }: { params: Promise<{ id: st
   const [error, setError] = useState(false)
   const [showSummary, setShowSummary] = useState(false)
   const [isFavorite, setIsFavorite] = useState(!!article?.favoritedAt)
-  const [addingIds, setAddingIds] = useState<Set<number>>(new Set())
 
   const loadArticle = useCallback(() => {
     // Show cached data immediately
@@ -148,29 +147,6 @@ export default function ReadingDetailPage({ params }: { params: Promise<{ id: st
     fetch(`/api/reading/${id}/favorite`, { method: 'POST' }).catch(() => {
       setIsFavorite((v) => !v)
     })
-  }
-
-  const addVocab = async (vocabId: number) => {
-    if (addingIds.has(vocabId)) return
-    setAddingIds((prev) => new Set(prev).add(vocabId))
-    try {
-      const res = await fetch(`/api/reading/${id}/vocab`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ vocabId }),
-      })
-      if (!res.ok) return
-      setArticle((prev) => {
-        if (!prev) return prev
-        return {
-          ...prev,
-          vocabItems: prev.vocabItems.map((v) =>
-            v.id === vocabId ? { ...v, addedToReview: true } : v
-          ),
-        }
-      })
-    } catch {}
-    setAddingIds((prev) => { const n = new Set(prev); n.delete(vocabId); return n })
   }
 
   function sortByAppearance(items: VocabItem[], content: string): VocabItem[] {
@@ -261,7 +237,7 @@ export default function ReadingDetailPage({ params }: { params: Promise<{ id: st
               </svg>
             </button>
             {/* Favorite button — overlay top-right on hero */}
-            <button onClick={toggleFavorite}
+            <button onClick={toggleFavorite} aria-label="Favorite" aria-pressed={isFavorite}
               className="absolute top-4 right-4 md:top-6 md:right-6 rounded-full w-9 h-9 flex items-center justify-center backdrop-blur-sm transition-all duration-200 hover:scale-110 active:scale-90 z-20"
               style={{ backgroundColor: 'rgba(0,0,0,0.45)' }}>
               <Heart className="w-5 h-5" strokeWidth={2}
@@ -421,19 +397,9 @@ export default function ReadingDetailPage({ params }: { params: Promise<{ id: st
                     </p>
                   )}
 
-                  {/* Add button */}
-                  <div className="mt-3 flex justify-end">
-                    {v.addedToReview ? (
-                      <span className="text-xs font-medium" style={{ color: '#7FB069' }}>✓ Added</span>
-                    ) : (
-                      <button onClick={() => addVocab(v.id)}
-                        disabled={addingIds.has(v.id)}
-                        className="text-xs font-medium rounded-full px-3 py-1.5 transition-all duration-200 hover:scale-105 active:scale-95 disabled:opacity-50"
-                        style={{ backgroundColor: '#262626', color: '#FFFFFF' }}>
-                        {addingIds.has(v.id) ? 'Adding...' : '+ Review'}
-                      </button>
-                    )}
-                  </div>
+                  {v.addedToReview && (
+                    <span className="mt-3 block text-right text-xs text-green-700">✓ Added</span>
+                  )}
                 </div>
               ))}
             </div>

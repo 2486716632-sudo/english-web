@@ -6,6 +6,8 @@ import fs from 'node:fs'
 import { execSync } from 'node:child_process'
 import { DatabaseSync } from 'node:sqlite'
 import AdmZip from 'adm-zip'
+import { requireMaintenanceDatabaseUrl } from '../scripts/maintenance-database.cjs'
+import { initializeVocabulary } from './initialize-vocabulary'
 
 // ========== CONFIG ==========
 const GENERATED_PATH = path.resolve(process.cwd(), 'prisma', 'generated_data.json')
@@ -2809,74 +2811,66 @@ interface BakedThemeWord {
   theme: string
 }
 
-async function seedFromBaked(bakedPath: string): Promise<void> {
-  console.log('Found complete_seed_data.json — fast seeding (no ECDICT/DeepSeek)...')
-  const data: { ieltsWords: VocabEntry[]; themeWords: BakedThemeWord[] } = JSON.parse(fs.readFileSync(bakedPath, 'utf-8'))
-  const { PrismaClient } = await import('../src/generated/prisma/client')
-  const { PrismaNeon } = await import('@prisma/adapter-neon')
-  const adapter = new PrismaNeon({ connectionString: process.env.DATABASE_URL! })
-  const prisma = new PrismaClient({ adapter })
+async function seedFromBaked(databaseUrl: string): Promise<void> {
+  if (!fs.existsSync(BAKED_PATH)) {
+    throw new Error('Seed artifact is missing. Prepare it explicitly with npm run seed -- --bake.')
+  }
+  const data: { ieltsWords: VocabEntry[]; themeWords: BakedThemeWord[] } =
+    JSON.parse(fs.readFileSync(BAKED_PATH, 'utf-8'))
 
-  const existing = await prisma.word.count()
-  if (existing > 0) {
-    console.log(`Database already has ${existing} words. Re-seeding...`)
-    await prisma.wordReview.deleteMany()
-    await prisma.word.deleteMany()
+  const hasRequiredFields = (entry: VocabEntry | BakedThemeWord) =>
+    typeof entry?.partOfSpeech === 'string' &&
+    [entry.word, entry.definition].every(value => typeof value === 'string' && value.trim())
+  if (!Array.isArray(data?.ieltsWords) || !data.ieltsWords.length || !data.ieltsWords.every(hasRequiredFields) ||
+      !Array.isArray(data?.themeWords) || !data.themeWords.length ||
+      !data.themeWords.every(entry => hasRequiredFields(entry) && typeof entry.theme === 'string' && entry.theme.trim())) {
+    throw new Error('Seed artifact must contain valid IELTS and theme entries.')
   }
 
-  // IELTS words
-  const BATCH = 100
-  for (let i = 0; i < data.ieltsWords.length; i += BATCH) {
-    const batch = data.ieltsWords.slice(i, i + BATCH)
-    await prisma.word.createMany({
-      data: batch.map((e) => ({
-        word: e.word,
-        phonetic: e.phonetic ?? null,
-        partOfSpeech: e.partOfSpeech,
-        definition: e.definition,
-        collocations: e.collocations ?? null,
-        example: e.example ?? null,
-        exampleZh: e.exampleZh ?? null,
-        difficulty: 'IELTS',
-        source: 'ielts',
-      })),
-    })
-    if ((i + BATCH) % 500 === 0 || i + BATCH >= data.ieltsWords.length) {
-      console.log(`  Inserted ${Math.min(i + BATCH, data.ieltsWords.length)}/${data.ieltsWords.length} IELTS words`)
-    }
+  const words = [
+    ...data.ieltsWords.map(entry => ({
+      word: entry.word,
+      phonetic: entry.phonetic ?? null,
+      partOfSpeech: entry.partOfSpeech,
+      definition: entry.definition,
+      collocations: entry.collocations ?? null,
+      example: entry.example ?? null,
+      exampleZh: entry.exampleZh ?? null,
+      difficulty: 'IELTS',
+      source: 'ielts',
+    })),
+    ...data.themeWords.map(entry => ({
+      word: entry.word,
+      phonetic: entry.phonetic,
+      partOfSpeech: entry.partOfSpeech,
+      definition: entry.definition,
+      collocations: entry.collocations,
+      example: entry.example,
+      exampleZh: entry.exampleZh,
+      imageUrl: entry.imageUrl,
+      theme: entry.theme,
+      difficulty: 'THEME',
+      source: 'theme',
+    })),
+  ]
+  const prisma = new PrismaClient({ adapter: new PrismaNeon({ connectionString: databaseUrl }) })
+  try {
+    const inserted = await initializeVocabulary(prisma, words)
+    console.log(inserted ? `Seed initialized ${inserted} words.` : 'Seed skipped. Vocabulary or review data already exists.')
+  } finally {
+    await prisma.$disconnect()
   }
-
-  // Theme words
-  for (let i = 0; i < data.themeWords.length; i += BATCH) {
-    const batch = data.themeWords.slice(i, i + BATCH)
-    await prisma.word.createMany({
-      data: batch.map((w) => ({
-        word: w.word,
-        phonetic: w.phonetic,
-        partOfSpeech: w.partOfSpeech,
-        definition: w.definition,
-        collocations: w.collocations,
-        example: w.example,
-        exampleZh: w.exampleZh,
-        imageUrl: w.imageUrl,
-        theme: w.theme,
-        difficulty: 'THEME',
-        source: 'theme',
-      })),
-    })
-  }
-
-  const count = await prisma.word.count()
-  console.log(`✓ Seed complete: ${count} words imported (${data.ieltsWords.length} IELTS + ${data.themeWords.length} theme).`)
-  await prisma.$disconnect()
 }
 
 // ========== 8. MAIN ==========
 async function main() {
-  // Fast path: use pre-baked data if available
-  if (fs.existsSync(BAKED_PATH) && !process.argv.includes('--bake')) {
-    await seedFromBaked(BAKED_PATH)
+  const args = process.argv.slice(2)
+  if (args.length === 0) {
+    await seedFromBaked(requireMaintenanceDatabaseUrl())
     return
+  }
+  if (args.length !== 1 || args[0] !== '--bake') {
+    throw new Error('Seed supports empty-vocabulary initialization and --bake artifact preparation. Supplementing or resetting via Seed is disabled.')
   }
 
   // ---- Build word list ----
@@ -3028,70 +3022,9 @@ async function main() {
 
   try { fs.writeFileSync(SCENE_CACHE_PATH, JSON.stringify(sceneCache, null, 2)) } catch {}
 
-  // ---- Write to database ----
-  const adapter = new PrismaNeon({ connectionString: process.env.DATABASE_URL! })
-  const prisma = new PrismaClient({ adapter })
-
-  const existing = await prisma.word.count()
-  if (existing > 0) {
-    console.log(`Database already has ${existing} words. Re-seeding...`)
-    await prisma.wordReview.deleteMany()
-    await prisma.word.deleteMany()
-  }
-
-  const BATCH = 100
-
-  // ---- Insert IELTS words ----
-  for (let i = 0; i < finalEntries.length; i += BATCH) {
-    const batch = finalEntries.slice(i, i + BATCH)
-    await prisma.word.createMany({
-      data: batch.map((e) => ({
-        word: e.word,
-        phonetic: e.phonetic ?? null,
-        partOfSpeech: e.partOfSpeech,
-        definition: e.definition,
-        collocations: e.collocations ?? null,
-        example: e.example ?? null,
-        exampleZh: e.exampleZh ?? null,
-        difficulty: 'IELTS',
-        source: 'ielts',
-      })),
-    })
-    if ((i + BATCH) % 500 === 0 || i + BATCH >= finalEntries.length) {
-      console.log(`  Inserted ${Math.min(i + BATCH, finalEntries.length)}/${finalEntries.length} IELTS words`)
-    }
-  }
-
-  // ---- Insert theme words ----
-  for (let i = 0; i < allThemeWords.length; i += BATCH) {
-    const batch = allThemeWords.slice(i, i + BATCH)
-    await prisma.word.createMany({
-      data: batch.map((w) => ({
-        word: w.word,
-        phonetic: w.phonetic,
-        partOfSpeech: w.partOfSpeech,
-        definition: w.definition,
-        collocations: w.collocations,
-        example: w.example,
-        exampleZh: w.exampleZh,
-        imageUrl: w.imageUrl,
-        theme: w.theme,
-        difficulty: 'THEME',
-        source: 'theme',
-      })),
-    })
-  }
-
-  // ---- Bake output ----
-  if (process.argv.includes('--bake')) {
-    const baked = { ieltsWords: finalEntries, themeWords: allThemeWords }
-    fs.writeFileSync(BAKED_PATH, JSON.stringify(baked, null, 2))
-    console.log(`Baked ${baked.ieltsWords.length} IELTS + ${baked.themeWords.length} theme words to ${BAKED_PATH}`)
-  }
-
-  const count = await prisma.word.count()
-  console.log(`✓ Seed complete: ${count} words imported (${finalEntries.length} IELTS + ${allThemeWords.length} theme).`)
-  await prisma.$disconnect()
+  const baked = { ieltsWords: finalEntries, themeWords: allThemeWords }
+  fs.writeFileSync(BAKED_PATH, JSON.stringify(baked, null, 2))
+  console.log(`Baked ${finalEntries.length} IELTS + ${allThemeWords.length} theme words to ${BAKED_PATH}`)
 }
 
 main().catch((e) => {

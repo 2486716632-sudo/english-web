@@ -2,7 +2,6 @@
 
 import { useEffect, useState, useCallback, useRef, useLayoutEffect, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { clearWordCaches } from '@/lib/word-cache'
 
 interface ThemePack {
   theme: string
@@ -87,18 +86,6 @@ function persistCustomMeta(theme: string, label: string, emoji: string) {
   } catch { /* ignore */ }
 }
 
-function removeCustomMeta(theme: string) {
-  delete customLabels[theme]
-  delete customEmojis[theme]
-  try {
-    const raw = localStorage.getItem(CUSTOM_META_KEY)
-    if (!raw) return
-    const meta = JSON.parse(raw) as Record<string, { label: string; emoji: string }>
-    delete meta[theme]
-    localStorage.setItem(CUSTOM_META_KEY, JSON.stringify(meta))
-  } catch { /* ignore */ }
-}
-
 function themeLabel(theme: string): string {
   if (THEME_LABELS[theme]) return THEME_LABELS[theme]
   if (customLabels[theme]) return customLabels[theme]
@@ -145,8 +132,6 @@ function ThemesPageInner() {
   const [generating, setGenerating] = useState(false)
   const [genError, setGenError] = useState('')
   const [existsInfo, setExistsInfo] = useState<{ theme: string; count: number; label?: string; emoji?: string } | null>(null)
-  const [deleteMode, setDeleteMode] = useState(false)
-  const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
   const [newThemeName, setNewThemeName] = useState<string | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const router = useRouter()
@@ -258,17 +243,6 @@ function ThemesPageInner() {
     setGenError('')
   }, [])
 
-  const handleDelete = useCallback((theme: string) => {
-    setConfirmDelete(null)
-    // Optimistic: remove from UI instantly, fire API in background
-    clearWordCaches(theme)
-    removeCustomMeta(theme)
-    cachedThemes = cachedThemes?.filter(t => t.theme !== theme) ?? null
-    setThemes(prev => prev.filter(t => t.theme !== theme))
-    if (customThemes.length <= 1) setDeleteMode(false)
-    fetch(`/api/words/themes/${theme}`, { method: 'DELETE' }).catch(() => {})
-  }, [customThemes.length])
-
   if (loading) {
     return (
       <div className="flex min-h-screen items-center justify-center" style={{ backgroundColor: '#F8F6F4' }}>
@@ -366,7 +340,7 @@ function ThemesPageInner() {
             )
           ) : (
             <div style={{ animation: 'fadeSlideIn 0.3s ease-out both' }}>
-              {/* Inline create input + delete toggle */}
+              {/* Inline create input */}
               <div className="flex items-center gap-3 mb-5">
                 <div className={`flex-1 rounded-3xl border px-6 py-5 transition-all duration-300 hover:scale-[1.01] hover:shadow-md group ${createTheme.trim() ? 'border-animate' : ''}`}
                   style={{ backgroundColor: '#FFFFFF', borderColor: 'rgba(0,0,0,0.08)', boxShadow: '0 2px 16px -6px rgba(0,0,0,0.05)' }}
@@ -387,19 +361,13 @@ function ThemesPageInner() {
                     />
                   </div>
                 </div>
-                {/* Delete mode toggle — outside input card */}
-                {customThemes.length > 0 && (
-                  <button onClick={() => { setDeleteMode(!deleteMode); setConfirmDelete(null) }}
-                    className="rounded-xl p-2.5 transition-all duration-200 hover:scale-110 active:scale-95 flex-shrink-0"
-                    style={{ color: deleteMode ? '#DC2626' : '#262626' }}
-                    title={deleteMode ? 'Exit delete mode' : 'Delete packs'}
-                  >
-                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M14.74 9l-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 01-2.244 2.077H8.084a2.25 2.25 0 01-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 00-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 013.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 00-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 00-7.5 0" />
-                    </svg>
-                  </button>
-                )}
               </div>
+
+              {customThemes.length > 0 && (
+                <p className="mb-4 text-sm" style={{ color: '#757575' }}>
+                  Word pack deletion is paused to protect shared words and review history.
+                </p>
+              )}
 
               {customThemes.length === 0 ? (
                 <p className="text-center text-sm" style={{ color: '#757575' }}>No custom packs yet.</p>
@@ -428,16 +396,6 @@ function ThemesPageInner() {
                           NEW
                         </div>
                       )}
-                      {deleteMode && (
-                        <button onClick={(e) => { e.stopPropagation(); setConfirmDelete(t.theme) }}
-                          className="absolute top-3 right-3 rounded-full w-7 h-7 flex items-center justify-center transition-all hover:scale-110 active:scale-95"
-                          style={{ backgroundColor: '#FCEAEB', color: '#DC2626' }}
-                        >
-                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                            <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-                          </svg>
-                        </button>
-                      )}
                       <div className="flex flex-col items-center gap-3 w-full text-center pointer-events-none">
                         <span className="text-6xl">{themeEmoji(t.theme)}</span>
                         <div>
@@ -458,37 +416,6 @@ function ThemesPageInner() {
           )}
         </div>
       </main>
-
-      {/* ===== Delete confirmation ===== */}
-      {confirmDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          onClick={() => setConfirmDelete(null)}
-          style={{ backgroundColor: 'rgba(0,0,0,0.3)' }}
-        >
-          <div onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl border p-7 text-center"
-            style={{ backgroundColor: '#FFFFFF', borderColor: 'rgba(0,0,0,0.06)', boxShadow: '0 8px 40px -8px rgba(0,0,0,0.15)' }}
-          >
-            <div className="mb-4 text-4xl">🗑️</div>
-            <h2 className="text-lg font-bold mb-2" style={{ color: '#2F2F2F' }}>Delete Pack?</h2>
-            <p className="text-sm leading-relaxed mb-6" style={{ color: '#757575' }}>
-              Are you sure you want to delete <strong>{themeLabel(confirmDelete)}</strong> and all its words?
-            </p>
-            <div className="flex justify-center gap-3">
-              <button onClick={() => setConfirmDelete(null)}
-                className="rounded-full px-5 py-2.5 text-sm font-semibold transition-all active:scale-[0.97]"
-                style={{ backgroundColor: '#F0F0F0', color: '#555555' }}>
-                Cancel
-              </button>
-              <button onClick={() => handleDelete(confirmDelete)}
-                className="rounded-full px-5 py-2.5 text-sm font-semibold text-white transition-all hover:scale-105 active:scale-[0.97]"
-                style={{ backgroundColor: '#DC2626' }}>
-                Delete
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* ===== Create Modal ===== */}
       {showCreate && (

@@ -1,7 +1,8 @@
 const { Pool } = require('@neondatabase/serverless');
 require('dotenv').config();
+const { requireMaintenanceDatabaseUrl } = require('./maintenance-database.cjs');
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+const pool = new Pool({ connectionString: requireMaintenanceDatabaseUrl() });
 
 async function main() {
   // 1. "脏碗堆成山" → English: "Dirty Dishes Mountain", titleZh stays "脏碗堆成山"

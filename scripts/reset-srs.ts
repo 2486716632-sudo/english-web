@@ -1,8 +1,9 @@
 import 'dotenv/config'
 import { PrismaClient } from '../src/generated/prisma/client'
 import { PrismaNeon } from '@prisma/adapter-neon'
+import { requireMaintenanceDatabaseUrl } from './maintenance-database.cjs'
 
-const adapter = new PrismaNeon({ connectionString: process.env.DATABASE_URL! })
+const adapter = new PrismaNeon({ connectionString: requireMaintenanceDatabaseUrl() })
 const prisma = new PrismaClient({ adapter })
 
 async function main() {

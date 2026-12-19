@@ -75,7 +75,11 @@ export default function VocabularyPage() {
         </div>
 
         <div className="w-full max-w-4xl mx-auto space-y-5">
-          {/* Daily Study card */}
+          <button onClick={() => router.push('/words/books')}
+            className="w-full rounded-3xl bg-[#3B2E24] p-7 text-left text-white hover:bg-[#514032]">
+            <span className="block text-xl font-bold">Word Books · 选书学习 →</span>
+            <span className="mt-1 block text-sm text-[#E0D5C0]">四级、六级、雅思、托福、考研及留学考试</span>
+          </button>
           <button onClick={startStudy}
             className="w-full flex items-center gap-6 rounded-3xl border px-8 py-8 text-left transition-all active:scale-[0.98] animate-card-1 vocab-card"
             style={{ backgroundColor: '#FFFFFF', borderColor: 'rgba(0,0,0,0.06)', boxShadow: '0 2px 20px -4px rgba(0,0,0,0.06)' }}
@@ -87,7 +91,7 @@ export default function VocabularyPage() {
             </div>
             <div className="flex-1">
               <div className="flex items-center gap-2.5">
-                <h2 className="text-xl font-bold" style={{ color: '#2F2F2F' }}>Daily Study</h2>
+                <h2 className="text-xl font-bold" style={{ color: '#2F2F2F' }}>Daily Study · 旧词库</h2>
                 <span onClick={(e) => { e.stopPropagation(); setShowSettings(true); }}
                   className="inline-flex cursor-pointer rounded-full transition-colors hover:opacity-60"
                   style={{ color: '#999999' }}
@@ -117,7 +121,7 @@ export default function VocabularyPage() {
               </svg>
             </div>
             <div className="flex-1">
-              <h2 className="text-xl font-bold" style={{ color: '#2F2F2F' }}>Word Packs</h2>
+              <h2 className="text-xl font-bold" style={{ color: '#2F2F2F' }}>Word Packs · 主题词包</h2>
               <p className="mt-1 text-base" style={{ color: '#888888' }}>Scene-based thematic vocabulary (Kitchen, Car, Office…)</p>
             </div>
             <svg className="h-5 w-5 shrink-0 vocab-card-arrow" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} style={{ color: '#BBBBBB' }}>

@@ -1,12 +1,16 @@
+import { parsePlan, planRequest } from '@/domain/coach/scene-plan'
+import { issueScene } from '@/bootstrap/coach-scenes'
+import { createCoachClient } from '@/bootstrap/coach'
+import { isScenario } from '@/domain/coach/scenarios'
 import { NextRequest, NextResponse } from 'next/server'
 
 /* ---- POST ---- */
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json()
-    const { prompt, reference } = body
+    const { prompt, reference, agent } = body
 
-    if (!prompt || typeof prompt !== 'string' || !prompt.trim()) {
+    if (!prompt || typeof prompt !== 'string' || !prompt.trim() || prompt.length > 800 || (reference && !isScenario(reference))) {
       return NextResponse.json({ error: 'Missing prompt' }, { status: 400 })
     }
 
@@ -14,7 +18,7 @@ export async function POST(request: NextRequest) {
       ? `\n\n## DOMAIN INHERITANCE (strict)
 The user wants a NEW scenario that is DIFFERENT in plot but belongs to the SAME domain as their current scenario. Inherit these from the reference scenario below:
 - badge / badgeZh — SAME emoji and category (e.g. 🎬 American TV Drama)
-- Difficulty — SAME number of goals (3) and same initiate→negotiate→resolve trajectory
+- Difficulty — SAME number of goals (3) and similar challenge
 - aiRole / setting style — SAME general type of character and environment
 - BUT the actual plot, description, conflict, aiFirstLine must be COMPLETELY DIFFERENT — never reuse the reference's story.
 
@@ -26,17 +30,11 @@ aiRole: "${reference.aiRole}"
 goals: ${JSON.stringify(reference.goals)}`
       : ''
 
-    const apiKey = process.env.DEEPSEEK_API_KEY
-    const baseUrl = process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com'
-
-    if (!apiKey) {
-      return NextResponse.json({ error: 'DEEPSEEK_API_KEY not configured' }, { status: 500 })
-    }
-
     const systemPrompt = `You are a scenario generator for an English learning conversation practice app. Generate a complete, immersive English conversation scenario based on the user's request.
 
-Output ONLY valid JSON with this exact structure:
+Output ONLY valid JSON with these fields:
 {
+  ${agent === true ? '"userRole":"Human role and stance as a specific noun phrase, never a pronoun","aiRole":"Other party as a distinct role noun and objective","plan":{"mode":"service|negotiation|technical|interview|social|debate","motive":"partner objective","limit":"boundary","criteria":["goal one evidence","goal two evidence","goal three evidence"],"event":{"after":1,"concern":"partner twist"}},' : ''}
   "id": "short-kebab-case-id",
   "badge": "emoji Category Name in English",
   "badgeZh": "emoji 中文分类名",
@@ -45,8 +43,7 @@ Output ONLY valid JSON with this exact structure:
   "description": "2-3 sentence English description setting up the situation and conflict",
   "descriptionZh": "2-3 sentence Chinese translation of the description",
   "imageSeed": "same-as-id",
-  "userRole": "English description of who the user plays",
-  "aiRole": "English description of the AI character role",
+  ${agent === true ? '' : '"userRole":"English description of who the user plays","aiRole":"English description of the AI character role",'}
   "setting": "English description of where/when this takes place",
   "aiFirstLine": "The AI character's opening dialogue line in natural English (2-3 sentences)",
   "aiFirstLineZh": "Chinese translation of the opening line",
@@ -62,8 +59,10 @@ Output ONLY valid JSON with this exact structure:
 }
 
 RULES:
-- 3 goals must follow trajectory: initiate → negotiate → resolve
-- Description must include a clear conflict or challenge the user needs to navigate
+- "I" in the request is ALWAYS the human learner (userRole). aiRole is the other side. Check the opening speaker, motive and limit belong exclusively to aiRole. Every goal describes what the LEARNER should do, never the partner. Preserve explicitly assigned roles even if the prompt asks the partner to ask questions.
+- Keep each goal under 100 English characters. Keep the setting and role brief.
+- ${agent === true ? planRequest : '3 goals must follow trajectory: initiate → negotiate → resolve'}
+- Give a natural reason to interact. Avoid forced conflict in casual conversations.
 - Setting should be specific and feel real-world
 - aiFirstLine must sound like natural spoken English, 2-3 sentences
 - badge/badgeZh should match the theme (🚇 Travel, 🍽️ Dining, 💼 Business, 🏥 Medical, 🎓 Academic, 🎬 Entertainment, 🛍️ Shopping, 🏨 Hotel, etc.)
@@ -73,55 +72,37 @@ RULES:
 
     const msgs = [
       { role: 'system' as const, content: systemPrompt },
-      { role: 'user' as const, content: prompt.trim() },
+      { role: 'user' as const, content: agent === true
+        ? JSON.stringify({ humanLearnerRequest: prompt.trim(), exactGoals: prompt.match(/\bGoals:\s*([^.!?]+)/i)?.[1].split(',').map(s => s.trim()).filter((_, i, all) => all.length === 3) }) + '\nAssign roles before planning. First person belongs to userRole, imperatives addressed to the partner describe aiRole. Preserve the requested goals without adding requirements.'
+        : prompt.trim() },
     ]
 
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 30000)
-
-    let content = ''
-    try {
-      const res = await fetch(`${baseUrl}/v1/chat/completions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({
-          model: 'deepseek-chat',
-          messages: msgs,
-          max_tokens: 2048,
-          temperature: 0.9,
-          response_format: { type: 'json_object' },
-        }),
-        signal: controller.signal,
-      })
-      if (!res.ok) throw new Error(`DeepSeek HTTP ${res.status}`)
-      const data = await res.json()
-      content = data.choices?.[0]?.message?.content || ''
-    } finally {
-      clearTimeout(timeoutId)
+    const result = await createCoachClient().chatStructured({
+      messages: msgs, maxTokens: 2048, temperature: 0.9,
+    }, { name: 'scenario', validate: isScenario })
+    const scene = result.data
+    // Leave room for the opening and a learner response, even with multilingual content.
+    const goals = scene.goals.map(goal => goal.text)
+    if (Buffer.byteLength(JSON.stringify(goals)) > 400 ||
+        Buffer.byteLength(JSON.stringify([scene.aiRole, scene.setting, scene.description, scene.aiFirstLine, goals])) > 1550) {
+      return NextResponse.json({ error: 'Generated scene too long. Try a narrower topic.' }, { status: 502 })
     }
-
-    if (!content) {
-      return NextResponse.json({ error: 'Empty response from AI' }, { status: 502 })
-    }
-
-    /* Extract JSON */
-    const firstBrace = content.indexOf('{')
-    const lastBrace = content.lastIndexOf('}')
-    if (firstBrace === -1 || lastBrace <= firstBrace) {
-      return NextResponse.json({ error: 'Failed to parse scenario JSON' }, { status: 502 })
-    }
-
-    let scenario: Record<string, unknown>
-    try {
-      scenario = JSON.parse(content.slice(firstBrace, lastBrace + 1))
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON from AI' }, { status: 502 })
-    }
-
-    return NextResponse.json(scenario)
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    console.error('[scene/generate] Error:', msg)
-    return NextResponse.json({ error: 'Internal server error', detail: msg }, { status: 502 })
+    const proposedPlan = Reflect.get(scene, 'plan')
+    // Criteria describe the same three goals already validated above.
+    // Reuse their wording to prevent redundant, incompatible model requirements.
+    const plan = agent === true && proposedPlan && typeof proposedPlan === 'object'
+      ? parsePlan({ ...proposedPlan, criteria: goals }, [scene.userRole, scene.aiRole])
+      : undefined
+    Reflect.deleteProperty(scene, 'plan')
+    delete scene.mode
+    // A long optional event should not disable an otherwise valid role plan.
+    if (plan?.event && Buffer.byteLength(JSON.stringify(plan)) > 620) delete plan.event
+    if (plan && Buffer.byteLength(JSON.stringify(plan)) <= 620) scene.mode = plan.mode
+    delete scene.rubric
+    for (const goal of scene.goals) delete goal.evidence
+    scene.id = 'generated-' + crypto.randomUUID()
+    return NextResponse.json(issueScene(scene, scene.mode ? plan : undefined))
+  } catch {
+    return NextResponse.json({ error: 'Scenario generation unavailable' }, { status: 502 })
   }
 }

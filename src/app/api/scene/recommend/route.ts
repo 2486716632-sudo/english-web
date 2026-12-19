@@ -1,3 +1,4 @@
+import { createCoachClient } from '@/bootstrap/coach'
 import { NextRequest, NextResponse } from 'next/server'
 
 interface RecommendRequest {
@@ -13,11 +14,10 @@ export async function POST(request: NextRequest) {
     const count = body.count ?? 4
     const excludeTitles = body.excludeTitles ?? []
 
-    const apiKey = process.env.DEEPSEEK_API_KEY
-    const baseUrl = process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com'
-
-    if (!apiKey) {
-      return NextResponse.json({ error: 'DEEPSEEK_API_KEY not configured' }, { status: 500 })
+    const validList = (items: unknown) => Array.isArray(items) && items.length <= 20 &&
+      items.every(item => typeof item === 'string' && item.length <= 160)
+    if (!validList(practicedTags) || !validList(excludeTitles) || !Number.isInteger(count) || count < 1 || count > 8) {
+      return NextResponse.json({ error: 'Invalid recommendation request' }, { status: 400 })
     }
 
     const systemPrompt = `You are a smart scenario recommendation engine for an English learning app.
@@ -46,55 +46,24 @@ User's practiced tags so far: ${practicedTags.length > 0 ? practicedTags.join(',
 ${practicedTags.length === 0 ? 'Start with 4 essential survival scenarios from different categories (e.g. dining, transportation, shopping).' : 'Ensure none of the recommended categories overlap with recently practiced tags. Prioritize uncovered areas.'}
 ${excludeTitles.length > 0 ? `DO NOT recommend these specific scenarios (already shown): ${excludeTitles.join('; ')}` : ''}`
 
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 30000)
-
-    let content = ''
-    try {
-      const res = await fetch(`${baseUrl}/v1/chat/completions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({
-          model: 'deepseek-chat',
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: `Recommend ${count} scenarios for my next practice.` },
-          ],
-          max_tokens: 1024,
-          temperature: 0.85,
-          response_format: { type: 'json_object' },
-        }),
-        signal: controller.signal,
-      })
-      if (!res.ok) throw new Error(`DeepSeek HTTP ${res.status}`)
-      const data = await res.json()
-      content = data.choices?.[0]?.message?.content || ''
-    } finally {
-      clearTimeout(timeoutId)
-    }
-
-    if (!content) {
-      return NextResponse.json({ error: 'Empty response from AI' }, { status: 502 })
-    }
-
-    const firstBrace = content.indexOf('{')
-    const lastBrace = content.lastIndexOf('}')
-    if (firstBrace === -1 || lastBrace <= firstBrace) {
-      return NextResponse.json({ error: 'Failed to parse JSON' }, { status: 502 })
-    }
-
-    let result: { recommendations?: unknown }
-    try {
-      result = JSON.parse(content.slice(firstBrace, lastBrace + 1))
-    } catch {
-      return NextResponse.json({ error: 'Invalid JSON' }, { status: 502 })
-    }
-
-    const recs = (Array.isArray(result.recommendations) ? result.recommendations : []).slice(0, count)
-    return NextResponse.json({ recommendations: recs })
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    console.error('[scene/recommend] Error:', msg)
-    return NextResponse.json({ error: 'Internal server error', detail: msg }, { status: 502 })
+    const result = await createCoachClient().chatStructured({
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: 'Recommend scenarios for my next practice.' },
+      ],
+      maxTokens: 1024, temperature: 0.85,
+    }, {
+      name: 'recommendations',
+      validate(value): value is { recommendations: Record<string, string>[] } {
+        if (!value || typeof value !== 'object' || !('recommendations' in value)) return false
+        const items = value.recommendations
+        return Array.isArray(items) && items.length === count && items.every(item =>
+          item && ['badge', 'badgeZh', 'title', 'prompt'].every(key =>
+            typeof item[key] === 'string' && item[key].trim() && item[key].length <= 800))
+      },
+    })
+    return NextResponse.json(result.data)
+  } catch {
+    return NextResponse.json({ error: 'Recommendations unavailable' }, { status: 502 })
   }
 }

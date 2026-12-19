@@ -19,6 +19,7 @@ import 'dotenv/config'
 import type { ReadingPipelineEvent } from '../src/application/workflows/reading-pipeline.workflow'
 import { runInTrace } from '../src/application/observability/trace-helpers'
 import { createReadingIngestComposition } from '../src/bootstrap/reading-composition'
+import { requireMaintenanceDatabaseUrl } from './maintenance-database.cjs'
 
 const MAX_ARTICLES = 50
 const MAX_PER_RUN = parseInt(process.env.MAX_PER_RUN || '8', 10)
@@ -98,6 +99,7 @@ function reportEvent(event: ReadingPipelineEvent): void {
 }
 
 async function main() {
+  const databaseUrl = requireMaintenanceDatabaseUrl()
   console.log(`[reading-push] Starting...`)
   console.log(`[reading-push] Max articles: ${MAX_ARTICLES}, Per run: ${MAX_PER_RUN}`)
 
@@ -107,6 +109,7 @@ async function main() {
   }
 
   const { useCase, disconnect, traceRecorder } = createReadingIngestComposition({
+    databaseUrl,
     onEvent: reportEvent,
   })
 

@@ -112,18 +112,13 @@ cp .env.example .env
 
 填入你的 `DATABASE_URL` 和 `DEEPSEEK_API_KEY`。
 
-### 3. 建表 + 灌数据
+### 3. 建表与词库初始化
 
-```bash
-npx prisma migrate deploy   # 建表（几秒）
-npm run seed                # 灌数据（约 2 秒）
-```
-
-seed 走快速通道：直接读取 `complete_seed_data.json`，导入 **2000 核心词汇 + 849 主题词**，无需下载词典、无需调用 AI。
+迁移基线仍待修复。词库表结构可用后，`npm run seed` 仅对获批隔离库的空词汇与复习表执行首次初始化。已有词汇或复习记录时整次跳过。见 [数据库维护前置检查](docs/refactor/WP1_MAINTENANCE_DATABASE.md)。
 
 ### 4. （可选）预填所有听力场景
 
-听力模块有 **5 个示例场景**（含音频）已自带，开箱可听。其余 35 个子类需要批量生成一次场景和音频：
+听力模块有 **5 个示例场景**（含音频）已自带，开箱可听。其余 35 个子类可以在获批的隔离库中批量生成场景和音频。
 
 ```bash
 npx tsx scripts/generate-listening-dialogue.ts
@@ -157,10 +152,10 @@ npm run dev
 | 命令 | 说明 |
 |------|------|
 | `npx tsx scripts/reading-push.ts` | 手动推送最新 Reading 文章 |
-| `npx tsx scripts/generate-listening-dialogue.ts` | 批量生成所有子类的听力场景（含音频，首次克隆后建议跑一次） |
+| `npx tsx scripts/generate-listening-dialogue.ts` | 在隔离库批量生成所有子类的听力场景（含音频） |
 | `npx tsx scripts/generate-listening-audio.ts` | 单独为已有场景补全音频（跳过已有音频） |
 
-> **Reading 自动更新**：本项目通过 GitHub Actions 定时（每天 4 次）运行 `reading-push.ts`，自动抓取最新的 The Conversation 文章并推送至 Neon 数据库。如果你 fork 了项目，需要在自己仓库的 Settings → Secrets 中配置 `DATABASE_URL` 和 `DEEPSEEK_API_KEY`，Actions 会自动启用。
+Reading 自动更新使用 GitHub Actions 定时运行 `reading-push.ts`。需要为获批的隔离库配置 `MAINTENANCE_DATABASE_URL` Secret 和 `MAINTENANCE_DATABASE_TARGET` 仓库变量，并为模型调用配置 `DEEPSEEK_API_KEY` Secret。见 [数据库维护前置检查](docs/refactor/WP1_MAINTENANCE_DATABASE.md)。
 
 <br/>
 
@@ -210,11 +205,13 @@ src/
 | --- | --- |
 | `npm run dev` | 启动开发服务器 |
 | `npm run build` | 生产构建 |
-| `npm run seed` | 初始化数据库（词汇 + 分类） |
+| `npm run db:migrate:deploy` | 对获批的隔离库应用迁移，迁移基线待修复 |
+| `npm run seed` | 对获批隔离库执行首次词库初始化，已有词汇或复习时跳过 |
+| `npm run seed -- --bake` | 生成本地 Seed 数据文件和缓存，可能调用外部服务 |
 | `npm run push:reading` | 推送 Reading 文章 |
 | `npx tsx scripts/generate-listening-dialogue.ts` | 批量生成听力场景（含音频） |
 | `npx tsx scripts/generate-listening-audio.ts` | 批量补全场景音频 |
-| `npx tsx scripts/reset-srs.ts` | 重置 SRS 记忆数据 |
+| `npx tsx scripts/reset-srs.ts` | 独立的破坏性操作，清除 SRS 复习记录和每日学习进度 |
 
 <br/>
 
