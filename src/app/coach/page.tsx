@@ -1,7 +1,14 @@
 'use client'
 
+import { topicBrief } from '@/domain/coach/rehearsal'
+import { PracticeHistory, SavePractice } from './history'
+import type { Adjustment, Review } from '@/domain/coach/memory'
+import type { Decision } from '@/domain/coach/agent'
+import { assessPractice, outcomes } from '@/domain/coach/assessment'
 import { useState, useRef, useEffect, useCallback } from 'react'
+import { DEMO_SCENARIO_IDS, SEED_SCENARIOS, type ScenarioSeed } from '@/domain/coach/scenarios'
 import { useRouter } from 'next/navigation'
+import { formatPracticeRate, summarizePractice, type PracticeOpportunity } from './practice-metrics'
 
 /* ================================================================
    Types
@@ -11,11 +18,6 @@ interface Message {
   role: 'user' | 'ai'
   text: string
   translation?: string
-}
-
-interface ScenarioGoal {
-  text: string
-  textZh: string
 }
 
 interface AuditItem {
@@ -43,149 +45,29 @@ interface HintsData {
   vocabulary: string[]
 }
 
-interface ScenarioSeed {
-  id: string
-  badge: string
-  badgeZh: string
-  title: string
-  titleZh: string
-  description: string
-  descriptionZh: string
-  imageSeed: string
-  userRole: string
-  aiRole: string
-  setting: string
-  aiFirstLine: string
-  aiFirstLineZh: string
-  aiFirstLineExpr: { phrase: string; explanation: string }[]
-  goals: ScenarioGoal[]
+function finishPractice(id: string, issues: string[]) {
+  let closed = closeForSummary(id, issues)
+  return async () => {
+    if (!await closed) closed = closeForSummary(id, issues)
+    return closed
+  }
 }
 
-/* ================================================================
-   Seed Scenarios — identity + goals only, no scripts
-   ================================================================ */
-const SEED_SCENARIOS: ScenarioSeed[] = [
-  {
-    id: 'racecar-engine',
-    badge: '🔧 Mechanical Engineering',
-    badgeZh: '🔧 机械工程',
-    title: 'Racing Engine — Tolerance Showdown',
-    titleZh: '赛车发动机 — 公差对攻',
-    description: 'You are a fellow Formula Student team member working late on the racecar engine. Your teammate has been analyzing the spindle speed calculations all night and noticed a 2-micron discrepancy in the main bearing tolerance.',
-    descriptionZh: '你是方程式赛车队的一名队员，正在加班研究发动机。你的队友整晚分析了主轴转速，发现主轴承公差差了 2 微米。',
-    imageSeed: 'racecar-engine',
-    userRole: 'A fellow Formula Student team member equally deep into the engine design',
-    aiRole: 'A teammate who has been analyzing the spindle speed calculations all night',
-    setting: 'University Formula Student workshop, late night before the competition deadline',
-    aiFirstLine: 'Hey teammate, I\'ve been staring at the spindle speed calculations all morning. The tolerance on the main bearing seems off by 2 microns. What\'s your read on the blueprint?',
-    aiFirstLineZh: '嘿队友，我整个早上都在盯着主轴转速计算。主轴承的误差似乎偏了 2 微米。你对蓝图怎么看？',
-    aiFirstLineExpr: [
-      { phrase: 'What\'s your read on...', explanation: '你对此怎么看？技术场景中委婉征求意见' },
-      { phrase: 'seems off by', explanation: '似乎偏差了... 比 is wrong 更专业' },
-    ],
-    goals: [
-      { text: 'Show engineering concern & analysis', textZh: '展现工程关切和分析能力' },
-      { text: 'Propose alternative solution', textZh: '提出替代方案' },
-      { text: 'Reach a design compromise', textZh: '达成设计折中方案' },
-    ],
-  },
-  {
-    id: 'ai-agent-audit',
-    badge: '🤖 Cutting-edge AI',
-    badgeZh: '🤖 前沿人工智能',
-    title: 'AI Agent — Hallucination Autopsy',
-    titleZh: 'AI Agent — 幻觉纠错会',
-    description: 'You are an AI startup founder whose multi-agent pipeline went rogue — one Agent hallucinated a fake function call, another trusted it, and you lost $500 in bogus API credits.',
-    descriptionZh: '你是一个 AI 创业公司创始人，你的多 Agent 管线跑飞了——一个 Agent 幻觉出了假函数调用，另一个直接相信了它，你因此损失了 500 美元。',
-    imageSeed: 'ai-hacker',
-    userRole: 'An AI startup founder whose multi-agent pipeline hallucinated and cost $500',
-    aiRole: 'An experienced AI engineer in an open-source Discord who has dealt with this exact problem',
-    setting: 'A technical support Discord channel for an open-source multi-agent framework',
-    aiFirstLine: 'I\'ve seen this pattern before — hallucination chaining. One agent fabricates an output and the next agent trusts it blindly. Walk me through your pipeline — what does your agent topology look like?',
-    aiFirstLineZh: '我之前见过这种模式——幻觉链。一个 Agent 编造了输出，下一个 Agent 盲目相信了它。跟我讲讲你的管线——你的 Agent 拓扑是什么样的？',
-    aiFirstLineExpr: [
-      { phrase: 'hallucination chaining', explanation: '幻觉链：一个 AI 的幻觉被另一个 AI 当作真实输入传播' },
-      { phrase: 'Walk me through', explanation: '带我过一遍——引导对方详细解释的礼貌请求' },
-    ],
-    goals: [
-      { text: 'Describe your agent pipeline', textZh: '描述你的 Agent 管线拓扑' },
-      { text: 'Discuss hallucination fixes', textZh: '讨论幻觉修复方案' },
-      { text: 'Decide on implementation approach', textZh: '确定实施方向' },
-    ],
-  },
-  {
-    id: 'autonomous-lidar',
-    badge: '🚗 Vehicle Engineering',
-    badgeZh: '🚗 车辆工程',
-    title: 'Smart Cabin & LiDAR — Design Face-off',
-    titleZh: '智能座舱与激光雷达 — 设计对决',
-    description: 'You are a university student presenting your novel LiDAR fusion algorithm at an international autonomous vehicle design competition.',
-    descriptionZh: '你是一名大学生，在国际自动驾驶设计大赛上展示你新型激光雷达融合算法。',
-    imageSeed: 'autonomous',
-    userRole: 'A university student presenting a LiDAR fusion algorithm at a competition',
-    aiRole: 'A judge on the competition panel from the automotive industry',
-    setting: 'International university autonomous vehicle design competition, with judges from Tesla and Waymo',
-    aiFirstLine: 'Good morning. Interesting approach — feature-level fusion of solid-state LiDAR and mmWave radar. But I\'m concerned about the computational overhead at highway speeds. Walk me through your latency budget.',
-    aiFirstLineZh: '早上好。有意思的方案——特征级融合固态激光雷达和毫米波雷达。但我担心高速下的计算开销。讲讲你的延迟预算。',
-    aiFirstLineExpr: [
-      { phrase: 'latency budget', explanation: '延迟预算——系统中允许从输入到输出的最大延迟' },
-      { phrase: 'real-time constraints', explanation: '实时性约束——必须在规定时间内完成处理' },
-    ],
-    goals: [
-      { text: 'Defend latency & computational budget', textZh: '捍卫延迟与计算预算' },
-      { text: 'Address sensor limitation challenges', textZh: '回应传感器局限性质疑' },
-      { text: 'Justify your architecture choice', textZh: '证明你的架构选择正确性' },
-    ],
-  },
-  {
-    id: 'friends-bar',
-    badge: '🎬 American TV Drama',
-    badgeZh: '🎬 美剧日常',
-    title: 'Friends-Themed — Bar Night Banter',
-    titleZh: '《老友记》主题 — 微醺酒吧夜',
-    description: 'It\'s Friday night at your favorite New York bar. Your witty friend just dropped an embarrassing work story and is now waiting for your reaction.',
-    descriptionZh: '周五晚上，在你最爱的纽约酒吧里。你那个搞笑的朋友刚刚爆了一个尴尬的工作糗事，正等你的反应。',
-    imageSeed: 'cozy-bar',
-    userRole: 'One of the close friends hanging out at the bar on Friday night',
-    aiRole: 'The witty friend who just told an embarrassing story and keeps the banter going',
-    setting: 'A cozy New York bar on Friday night with your closest friends',
-    aiFirstLine: 'Okay okay okay, but hear me out — if we\'re really talking about bad life decisions, I need to tell you what happened at the lab meeting yesterday. So I\'m presenting my research, right? And I accidentally called our new algorithm... well, let\'s just say I used a word that rhymes with "ducking."',
-    aiFirstLineZh: '好好好，但听我说完——如果真要聊人生糟糕决定，我必须告诉你们昨天实验室例会发生的事。',
-    aiFirstLineExpr: [
-      { phrase: 'hear me out', explanation: '听我把话说完——争取话语权的经典表达' },
-      { phrase: 'rhymes with', explanation: '与...押韵——委婉暗示而不直接说出口' },
-    ],
-    goals: [
-      { text: 'React to the embarrassing story', textZh: '反应并追问糗事细节' },
-      { text: 'Share your own relatable disaster', textZh: '分享你自己的同类翻车经历' },
-      { text: 'Keep the banter rolling', textZh: '延续酒吧逗趣对话氛围' },
-    ],
-  },
-  {
-    id: 'restaurant-standoff',
-    badge: '🍽️ Survival English',
-    badgeZh: '🍽️ 海外生存',
-    title: 'Fine Dining — Wrong Order Showdown',
-    titleZh: '高档西餐厅 — 点错菜维权记',
-    description: 'You are celebrating a milestone at an upscale Parisian restaurant. The waiter has just served you a ribeye steak — but you ordered medium-rare and this is clearly well-done.',
-    descriptionZh: '你在一家高档巴黎餐厅庆祝重要时刻。服务员刚刚端上了肋眼牛排——但你点的是五分熟，这盘明显是全熟。',
-    imageSeed: 'fine-dining',
-    userRole: 'A customer who ordered medium-rare steak but received well-done',
-    aiRole: 'A waiter at an upscale Parisian restaurant serving your table',
-    setting: 'An upscale Parisian fine dining restaurant, celebrating a special occasion',
-    aiFirstLine: 'Here is your ribeye steak, sir. Medium-rare, seared to perfection. Is there anything else I can get for you at this moment?',
-    aiFirstLineZh: '先生，这是您的肋眼牛排。五分熟，煎得恰到好处。请问现在还有什么需要的吗？',
-    aiFirstLineExpr: [
-      { phrase: 'seared to perfection', explanation: '煎得恰到好处——高端餐厅描述菜品用语' },
-      { phrase: 'at this moment', explanation: '此刻——比 "now" 更礼貌正式的时间表达' },
-    ],
-    goals: [
-      { text: 'Flag the incorrectly cooked steak', textZh: '指出牛排做错了' },
-      { text: 'Push back against excuses firmly', textZh: '拒绝诡辩，态度坚定' },
-      { text: 'Secure a satisfactory resolution', textZh: '获得满意解决方案' },
-    ],
-  },
-]
+async function closeForSummary(id: string, issues: string[]) {
+  try {
+    const response = await fetch('/api/coach', {
+      method: 'DELETE', keepalive: true,
+      headers: { 'x-coach-session': id, 'x-coach-finish': '1', 'x-coach-issues': issues.join(',') },
+    })
+    return response.ok
+  } catch {
+    return false
+  }
+}
+
+function getDemoScenarioId() {
+  return DEMO_SCENARIO_IDS.get(new URLSearchParams(window.location.search).get('demo') ?? '')
+}
 
 /* ---- TTS ---- */
 function speak(text: string, onEnd?: () => void) {
@@ -240,6 +122,8 @@ export default function CoachPage() {
   const [inputText, setInputText] = useState('')
   const [scenario, setScenario] = useState<ScenarioSeed | null>(null)
   const [isListening, setIsListening] = useState(false)
+  const [isFinalizingVoice, setIsFinalizingVoice] = useState(false)
+  const [voiceError, setVoiceError] = useState('')
   const [isSpeaking, setIsSpeaking] = useState(false)
   const [sessionStarted, setSessionStarted] = useState(false)
   const [showChinese, setShowChinese] = useState(false)
@@ -249,6 +133,7 @@ export default function CoachPage() {
   const [corrections, setCorrections] = useState<CorrectionsData | null>(null)
   // missionProgress removed — goals shown as static reference
   const [isLoading, setIsLoading] = useState(false)
+  const [sessionCompleteReason, setSessionCompleteReason] = useState('')
   const [isSessionComplete, setIsSessionComplete] = useState(false)
   const [showFinishSuggestion, setShowFinishSuggestion] = useState(false)
   const [showEmojiPicker, setShowEmojiPicker] = useState(false)
@@ -257,7 +142,8 @@ export default function CoachPage() {
   const toggleTranslate = useCallback((id: string) => {
     setTranslatedIds((prev) => {
       const next = new Set(prev)
-      next.has(id) ? next.delete(id) : next.add(id)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
       return next
     })
   }, [])
@@ -272,7 +158,7 @@ export default function CoachPage() {
     badge: string; badgeZh: string; title: string; prompt: string
   }
   const [recommendations, setRecommendations] = useState<RecommendItem[]>([])
-  const [recsLoading, setRecsLoading] = useState(true)
+  const [recsLoading, setRecsLoading] = useState(false)
   const [practicedTags, setPracticedTags] = useState<string[]>([])
   const updatePracticedTags = useCallback((tags: string[]) => {
     setPracticedTags(tags)
@@ -286,29 +172,82 @@ export default function CoachPage() {
     if (typeof window !== 'undefined') localStorage.setItem('coach_recommendations', JSON.stringify(recs))
   }, [])
 
+  const [agent, setAgent] = useState(false)
+  const [story, setStory] = useState<{result: string; evidence?: string}>()
+  const [progress, setProgress] = useState<{goal: number; state: string; turn: number}[]>([])
+  function goalStatus(index: number) {
+    const observation = progress.find(item => item.goal === index + 1)
+    if (!observation || !agent || !scenario?.mode) return null
+    const labels = new Map([
+      ['partial', showChinese ? '部分完成' : 'In progress'],
+      ['met', showChinese ? '已达成' : 'Met'],
+      ['reopened', showChinese ? '重新讨论' : 'Reopened'],
+    ])
+    return <small className="block text-teal-700">
+      {showChinese ? 'AI 初判' : 'AI estimate'} · {labels.get(observation.state)} · {observation.turn}
+    </small>
+  }
+  const [decisions, setDecisions] = useState<Decision[]>([])
+  const [dismissedTurn, setDismissedTurn] = useState(0)
+  const currentDecision = decisions.at(-1)
+  const [demoMode, setDemoMode] = useState(false)
+  const [feedbackUnavailable, setFeedbackUnavailable] = useState(false)
+  const [lost, setLost] = useState<Message | null>(null)
+  const [replyError, setReplyError] = useState('')
+  const [issues, setIssues] = useState<string[]>([])
+  const noteIssue = useCallback((issue: string) => {
+    setIssues(previous => previous.includes(issue) ? previous : [...previous, issue])
+  }, [])
+  const [interrupted, setInterrupted] = useState(false)
+  const [context, setContext] = useState({ background: '', familiarity: '', obstacle: '' })
+  const [summaryId, setSummaryId] = useState('')
+  const [ready, setReady] = useState<(() => Promise<boolean>) | null>(null)
+  const [preference, setPreference] = useState<{ scene: string; adjustment?: Adjustment; focus?: number }>()
+  const adjustment = preference?.scene === scenario?.id ? preference?.adjustment : undefined
+  const [taskResult, setTaskResult] = useState('not-assessed')
+  const [metrics, setMetrics] = useState(() => summarizePractice([]))
+  const sessionId = useRef('')
+  const opportunities = useRef(new Map<string, PracticeOpportunity>())
+  const hintActions = useRef({ opened: false, selected: false, accessible: false, fullSentence: false })
   const chatEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
-  const recognitionRef = useRef<SpeechRecognition | null>(null)
+  const voiceCapture = useRef<{ recognition: SpeechRecognition; stop: () => void } | null>(null)
   const messagesRef = useRef<Message[]>([])
   useEffect(() => { messagesRef.current = messages }, [messages])
   const recsAbortRef = useRef<AbortController | null>(null)
 
+  // Remember access even if a learner rotates back to a narrow viewport.
+  useEffect(() => {
+    if (!sessionStarted || isSessionComplete || (!nextHints.pillars.length && !nextHints.vocabulary.length)) return
+    const wide = window.matchMedia('(min-width: 768px)')
+    const observe = () => {
+      if (wide.matches && !document.hidden) hintActions.current.accessible = true
+    }
+    observe()
+    wide.addEventListener('change', observe)
+    document.addEventListener('visibilitychange', observe)
+    return () => {
+      wide.removeEventListener('change', observe)
+      document.removeEventListener('visibilitychange', observe)
+    }
+  }, [sessionStarted, isSessionComplete, nextHints])
+
   /* ---- Abort recommendations on unmount ---- */
   useEffect(() => { return () => recsAbortRef.current?.abort() }, [])
 
-  /* ---- Voice / send-safety refs ---- */
-  const inputTextRef = useRef('')
-  useEffect(() => { inputTextRef.current = inputText }, [inputText])
   const isSendingRef = useRef(false)
-  const shouldSendOnEndRef = useRef(false)
-  const sendMessageRef = useRef<(text: string) => Promise<void>>(async () => {})
 
   /* ---- Hydration-safe ---- */
   useEffect(() => {
-    setScenario(SEED_SCENARIOS[Math.floor(Math.random() * SEED_SCENARIOS.length)])
+    const demoId = getDemoScenarioId()
+    setAgent(new URLSearchParams(window.location.search).get('agent') === '1')
+    setDemoMode(Boolean(demoId))
+    setScenario(SEED_SCENARIOS.find(seed => seed.id === demoId) ??
+      SEED_SCENARIOS[Math.floor(Math.random() * SEED_SCENARIOS.length)])
   }, [])
 
   const fetchRecommendations = useCallback((tags: string[], count?: number, excludeTitles?: string[]) => {
+    if (getDemoScenarioId()) return Promise.resolve()
     recsAbortRef.current?.abort()
     const controller = new AbortController()
     recsAbortRef.current = controller
@@ -331,8 +270,9 @@ export default function CoachPage() {
     fetchRecommendations(practicedTags, 4, recommendations.map((r) => r.title)).then(() => setRecsKey((k) => k + 1))
   }, [practicedTags, fetchRecommendations, recommendations])
 
-  /* ---- Hydrate from localStorage + fetch recommendations on mount ---- */
+  /* ---- Hydrate from localStorage ---- */
   useEffect(() => {
+    if (getDemoScenarioId()) return
     let cachedRecs: RecommendItem[] = []
     let cachedTags: string[] = []
     try {
@@ -343,7 +283,6 @@ export default function CoachPage() {
     } catch {}
     if (cachedRecs.length > 0) setRecsWithCache(cachedRecs)
     setPracticedTags(cachedTags)
-    fetchRecommendations(cachedTags)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -354,14 +293,14 @@ export default function CoachPage() {
 
   /* ---- Generate Scenario ---- */
   const generateScenario = useCallback(async (prompt: string, reference?: ScenarioSeed | null) => {
-    if (!prompt.trim() || isGenerating) return
+    if (getDemoScenarioId() || !prompt.trim() || isGenerating) return
     setIsGenerating(true)
     setGenerateError('')
     try {
       const res = await fetch('/api/scene/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: prompt.trim(), reference }),
+        body: JSON.stringify({ prompt: prompt.trim(), reference, agent }),
       })
       if (!res.ok) {
         let detail = ''
@@ -369,17 +308,17 @@ export default function CoachPage() {
         throw new Error(detail || `Generation failed: ${res.status}`)
       }
       const data = await res.json()
+      setPreference(undefined)
       setScenario(data as ScenarioSeed)
       setShowChinese(false)
       setHeroKey((k) => k + 1)
       setSearchPrompt('')
-      /* Refresh recommendations excluding this new tag */
+      /* Track this generated theme */
       const newBadge = ((data as ScenarioSeed).badge || '').match(/[A-Za-z\s]+/)
       const newTag = newBadge ? newBadge[0].trim() : ''
       const currentTags = practicedTagsRef.current
       const updatedTags = newTag ? [newTag, ...currentTags.filter((t) => t !== newTag)].slice(0, 20) : currentTags
       if (newTag) updatePracticedTags(updatedTags)
-      fetchRecommendations(updatedTags)
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Generation failed'
       setGenerateError(msg)
@@ -387,11 +326,31 @@ export default function CoachPage() {
     } finally {
       setIsGenerating(false)
     }
-  }, [isGenerating, updatePracticedTags, fetchRecommendations])
+  }, [agent, isGenerating, updatePracticedTags])
 
   /* ---- Start session ---- */
   const startScenario = useCallback(() => {
     if (!scenario) return
+    setSessionCompleteReason('')
+    setLost(null)
+    sessionId.current = crypto.randomUUID()
+    isSendingRef.current = false
+    opportunities.current.clear()
+    hintActions.current = { opened: false, selected: false, accessible: false, fullSentence: false }
+    setReplyError('')
+    setVoiceError('')
+    setFeedbackUnavailable(false)
+    setContext({ background: '', familiarity: '', obstacle: '' })
+    setDismissedTurn(0)
+    setDecisions([])
+    setStory(undefined)
+    setProgress([])
+    setIssues([])
+    setInterrupted(false)
+    setSummaryId('')
+    setReady(null)
+    setTaskResult('not-assessed')
+    setShowFinishSuggestion(false)
     setSessionStarted(true)
     setShowHints(false)
     setShowChinese(false)
@@ -412,44 +371,112 @@ export default function CoachPage() {
 
   /* ---- API call ---- */
   const sendMessage = useCallback(async (text: string) => {
-    if (!text.trim() || !sessionStarted || !scenario || isLoading) return
+    if (!text.trim() || !sessionStarted || isSessionComplete || !scenario || isLoading) return
     if (isSendingRef.current) return
     isSendingRef.current = true
+    const activeSession = sessionId.current
+    const priorMessages = messagesRef.current
+    const priorReply = priorMessages.at(-1)
+    let opportunity: PracticeOpportunity | undefined
+    if (priorReply?.role === 'ai') {
+      const id = activeSession + '/' + priorReply.id
+      const haveHints = nextHints.pillars.length > 0 || nextHints.vocabulary.length > 0
+      const availability = priorMessages.length === 1 ? 'opening'
+        : feedbackUnavailable ? 'feedback-unavailable'
+        : !haveHints ? 'empty'
+        : window.matchMedia('(min-width: 768px)').matches || hintActions.current.accessible || hintActions.current.opened
+          ? 'available' : 'compact-screen'
+      const prior = opportunities.current.get(id)
+      opportunity = {
+        id, availability: prior?.availability === 'available' ? 'available' : availability,
+        opened: Boolean(prior?.opened || hintActions.current.opened),
+        fullSentence: hintActions.current.fullSentence,
+        selected: Boolean(prior?.selected || hintActions.current.selected),
+        autoShown: Boolean(currentDecision?.card),
+      }
+    }
+    setReplyError('')
+    setVoiceError('')
+    setShowHints(false)
 
-    const userMsg: Message = { id: crypto.randomUUID(), role: 'user', text: text.trim() }
+    const userMsg: Message = lost ?? { id: crypto.randomUUID(), role: 'user', text: text.trim() }
+    let confirmed = false
+    const stop = (reason: string) => {
+      setMetrics(summarizePractice(opportunities.current.values()))
+      setSessionCompleteReason(reason)
+      setIsSessionComplete(true)
+    }
     setMessages((prev) => [...prev, userMsg])
     setInputText('')
     setIsLoading(true)
 
     try {
-      const allMessages = [...messagesRef.current, userMsg]
-      console.log('【前端真实发出的全量历史】:', JSON.stringify({ messages: allMessages, scenario: { id: scenario.id, badge: scenario.badge, title: scenario.title } }))
+      const allMessages = [...priorMessages, userMsg]
       const res = await fetch('/api/coach', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages: allMessages, scenario }),
+        body: JSON.stringify({ agent, preference: !!adjustment, opportunity, replayOnly: Boolean(lost), sessionId: activeSession, messages: allMessages, scenario, demo: Boolean(getDemoScenarioId()) }),
       })
 
-      if (!res.ok) {
-        let detail = ''
-        try { const e = await res.json(); detail = e.detail || '' } catch {}
-        throw new Error(detail || `API error: ${res.status}`)
-      }
-
       const data = await res.json()
+      if (sessionId.current !== activeSession) return
+      setLost(null)
+      confirmed = res.status === 502 && typeof data.stopped === 'boolean' || data.replyUnavailable === true
+      if (res.status === 409 || res.status === 413 || res.status === 400) {
+        if (sessionId.current !== activeSession) return
+        setMessages(priorMessages)
+        setInputText(userMsg.text)
+        if (res.status === 409) {
+          setInterrupted(true)
+          noteIssue('Session expired or changed')
+          stop('Practice changed or expired. Go back and restart.')
+        }
+        else setReplyError('Please shorten your reply.')
+        return
+      }
+      if (data.stopped && (!res.ok || data.replyUnavailable)) {
+        setMessages(priorMessages)
+        setInputText(userMsg.text)
+        setInterrupted(true)
+        noteIssue('Reply limit reached')
+        stop('Practice limit reached. Your last message was not answered.')
+        return
+      }
+      if (!res.ok) throw new Error('Coach reply unavailable')
+      if (data.replyUnavailable || typeof data.aiReply !== 'string' || !data.aiReply.trim()) {
+        throw new Error('Coach reply unavailable')
+      }
+      if (sessionId.current !== activeSession) return
 
       const aiMsg: Message = {
         id: crypto.randomUUID(), role: 'ai', text: data.aiReply,
         translation: data.translationZh || '',
       }
 
+      if (data.summaryId) setSummaryId(data.summaryId)
+      if (agent && data.story) {
+        setStory(data.story)
+        setShowFinishSuggestion(['achieved', 'cancelled', 'impasse'].includes(data.story.result))
+      }
+      if (agent && data.goalProgress) setProgress(data.goalProgress)
+      if (agent) setDecisions(previous => data.decision ? [...previous, data.decision] : previous)
+      if (opportunity) opportunities.current.set(opportunity.id, opportunity)
+      if (data.feedbackStatus === 'unavailable') noteIssue('Feedback unavailable')
       setMessages((prev) => [...prev, aiMsg])
-      if (data.corrections) setCorrections(data.corrections)
-      if (data.nextHints) setNextHints(data.nextHints)
+      hintActions.current = { opened: false, selected: false, accessible: false, fullSentence: false }
+      setFeedbackUnavailable(data.feedbackStatus === 'unavailable')
+      setCorrections(data.corrections ?? null)
+      setNextHints(data.nextHints ?? { pillars: [], vocabulary: [] })
 
 
       /* — Session completion (user decides when to end) — */
-      if (data.isFinished) {
+      confirmed = true
+      if (data.stopped) {
+        const ensureFinished = finishPractice(activeSession, issues)
+        setReady(() => ensureFinished)
+        stop('Practice limit reached.')
+      }
+      else if (data.isFinished) {
         setShowFinishSuggestion(true)
       } else {
         const turnCount = Math.floor((allMessages.length) / 2) + 1
@@ -459,93 +486,218 @@ export default function CoachPage() {
       }
 
       setIsSpeaking(true)
-      speak(data.aiReply, () => setIsSpeaking(false))
-    } catch (err) {
-      console.error('Coach API call failed:', err)
-      const errMsg = err instanceof Error ? err.message : 'Connection failed'
-      const fallbackMsg: Message = {
-        id: crypto.randomUUID(), role: 'ai', text: `I'm sorry, I'm having trouble connecting: ${errMsg}.`,
-        translation: `抱歉，AI 连接出错：${errMsg}。`,
+      try {
+        speak(data.aiReply, () => setIsSpeaking(false))
+      } catch {
+        setIsSpeaking(false)
       }
-      setMessages((prev) => [...prev, fallbackMsg])
+    } catch {
+      if (sessionId.current !== activeSession) return
+      setMessages(priorMessages)
+      setInputText(current => current || userMsg.text)
+      noteIssue(confirmed || getDemoScenarioId() ? 'Reply failed' : 'Connection interrupted')
+      if (!confirmed && !getDemoScenarioId()) {
+        setLost(userMsg)
+        setReplyError('Connection interrupted. Send again to retrieve this reply without a new model call.')
+      } else setReplyError('Reply unavailable. You can retry your message.')
     } finally {
-      setIsLoading(false)
-      isSendingRef.current = false
+      if (sessionId.current === activeSession) {
+        setIsLoading(false)
+        isSendingRef.current = false
+      }
     }
-  }, [sessionStarted, scenario, isLoading])
+  }, [sessionStarted, isSessionComplete, scenario, isLoading, nextHints, feedbackUnavailable, lost, noteIssue, agent, currentDecision, adjustment, issues])
 
-  useEffect(() => { sendMessageRef.current = sendMessage }, [sendMessage])
-
-  /* ---- Track practiced tags on session end & refresh recommendations ---- */
+  /* ---- Track practiced tags on session end ---- */
   const prevCompleteRef = useRef(false)
   useEffect(() => {
-    if (isSessionComplete && !prevCompleteRef.current && scenario) {
+    if (isSessionComplete && !prevCompleteRef.current && scenario && !getDemoScenarioId()) {
       const existingTags = [...practicedTags]
       const badgeMatch = scenario.badge.match(/[A-Za-z\s]+/)
       const tag = badgeMatch ? badgeMatch[0].trim() : scenario.title.toLowerCase().slice(0, 20)
       const updated = [tag, ...existingTags.filter((t) => t !== tag)].slice(0, 20)
       updatePracticedTags(updated)
-      fetchRecommendations(updated)
     }
     prevCompleteRef.current = isSessionComplete
-  }, [isSessionComplete, scenario, practicedTags, updatePracticedTags, fetchRecommendations])
+  }, [isSessionComplete, scenario, practicedTags, updatePracticedTags])
   const toggleHints = useCallback(() => {
-    setShowHints((v) => !v)
-  }, [])
+    if (isSendingRef.current) return
+    if (!showHints && (nextHints.pillars.length || nextHints.vocabulary.length)) hintActions.current.opened = true
+    setShowHints(!showHints)
+  }, [showHints, nextHints])
+
+  function selectHint(hint: string, fullSentence = false) {
+    if (lost || isSessionComplete || isSendingRef.current || voiceCapture.current) return
+    hintActions.current.selected = true
+    hintActions.current.fullSentence ||= fullSentence
+    setInputText(hint)
+    setShowHints(false)
+    setTimeout(() => inputRef.current?.focus(), 100)
+  }
 
   /* ---- Speech Recognition ---- */
-  const toggleListening = useCallback(() => {
-    if (isListening) {
-      shouldSendOnEndRef.current = true
-      recognitionRef.current?.stop()
+  function toggleListening() {
+    if (isSessionComplete || isSendingRef.current) return
+    const current = voiceCapture.current
+    if (current) {
+      current.stop()
       return
     }
-    const API = window.SpeechRecognition || (window as any).webkitSpeechRecognition
-    if (!API) { alert('Speech recognition requires Chrome or Edge.'); return }
-    const recognition = new API()
-    recognition.lang = 'en-US'; recognition.continuous = true; recognition.interimResults = true
+
+    const API = window.SpeechRecognition || window.webkitSpeechRecognition
+    if (!API) {
+      noteIssue('Voice unavailable')
+      setVoiceError('Voice input is unavailable in this browser. You can type your reply.')
+      return
+    }
+
+    let recognition: SpeechRecognition
+    try {
+      recognition = new API()
+    } catch {
+      noteIssue('Voice unavailable')
+      setVoiceError('Could not start voice input. Try the microphone again or type your reply.')
+      return
+    }
+    const draft = inputText
+    let confirmedText = ''
+    let hasInterimText = false
+    let stopRequested = false
+    const withDraft = (transcript: string) =>
+      transcript ? [draft.trim(), transcript].filter(Boolean).join(' ') : draft
+
+    recognition.lang = 'en-US'
+    recognition.continuous = true
+    recognition.interimResults = true
+
+    const finish = () => {
+      voiceCapture.current = null
+      setIsListening(false)
+      setIsFinalizingVoice(false)
+      setInputText(withDraft(confirmedText))
+    }
+
     recognition.onresult = (event: SpeechRecognitionEvent) => {
-      let interim = '', final = ''
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const t = event.results[i][0].transcript
-        event.results[i].isFinal ? (final += t) : (interim += t)
+      if (voiceCapture.current?.recognition !== recognition) return
+      const confirmed: string[] = []
+      const preview: string[] = []
+      for (let i = 0; i < event.results.length; i++) {
+        const result = event.results[i]
+        const transcript = result[0]?.transcript.trim()
+        if (!transcript) continue
+        const chunks = result.isFinal ? confirmed : preview
+        chunks.push(transcript)
       }
-      const text = final + interim
-      setInputText(text)
-      inputTextRef.current = text
+      confirmedText = confirmed.join(' ')
+      hasInterimText = preview.length > 0
+      setInputText(withDraft([...confirmed, ...preview].join(' ')))
     }
     recognition.onend = () => {
-      setIsListening(false)
-      if (shouldSendOnEndRef.current) {
-        shouldSendOnEndRef.current = false
-        const text = inputTextRef.current.trim()
-        if (text) sendMessageRef.current(text)
+      if (voiceCapture.current?.recognition !== recognition) return
+      finish()
+      if (!confirmedText) {
+        noteIssue('No speech')
+        setVoiceError('No speech was transcribed. Try the microphone again or type your reply.')
+      } else if (hasInterimText) {
+        noteIssue('Incomplete transcription')
+        setVoiceError('Transcription was incomplete. Review your draft or try the microphone again.')
+      } else if (stopRequested) {
+        void sendMessage(withDraft(confirmedText))
       }
     }
-    recognition.onerror = () => {
-      setIsListening(false)
-      shouldSendOnEndRef.current = false
+    recognition.onerror = (event) => {
+      if (voiceCapture.current?.recognition !== recognition) return
+      finish()
+      noteIssue('Voice interrupted')
+      setVoiceError(event.error === 'not-allowed' || event.error === 'service-not-allowed'
+        ? 'Microphone access was blocked. Check your browser permissions or type your reply.'
+        : 'Voice input was interrupted. Try the microphone again or type your reply.')
     }
-    recognitionRef.current = recognition
-    recognition.start()
+
+    voiceCapture.current = {
+      recognition,
+      stop() {
+        if (stopRequested) return
+        stopRequested = true
+        setIsFinalizingVoice(true)
+        try {
+          recognition.stop()
+        } catch {
+          finish()
+          recognition.abort()
+          noteIssue('Voice interrupted')
+          setVoiceError('Could not finish voice input. Try the microphone again or type your reply.')
+        }
+      },
+    }
+    setVoiceError('')
     setIsListening(true)
-  }, [isListening])
+    setShowEmojiPicker(false)
+    window.speechSynthesis?.cancel()
+    setIsSpeaking(false)
+    try {
+      recognition.start()
+    } catch {
+      finish()
+      noteIssue('Voice unavailable')
+      setVoiceError('Could not start voice input. Try the microphone again or type your reply.')
+    }
+  }
+
+  const abortVoice = useCallback(() => {
+    const current = voiceCapture.current
+    voiceCapture.current = null
+    current?.recognition.abort()
+  }, [])
 
   useEffect(() => {
-    return () => { recognitionRef.current?.stop(); window.speechSynthesis.cancel() }
-  }, [])
+    return () => { abortVoice(); window.speechSynthesis?.cancel() }
+  }, [abortVoice])
+
+  function endVoiceInput() {
+    abortVoice()
+    setIsListening(false)
+    setIsFinalizingVoice(false)
+    setVoiceError('')
+    setInputText('')
+  }
+
+  function releasePractice() {
+    if (sessionId.current && !getDemoScenarioId()) {
+      void fetch('/api/coach', {
+        method: 'DELETE',
+        headers: { 'x-coach-session': sessionId.current },
+        keepalive: true,
+      }).catch(() => {})
+    }
+    sessionId.current = ''
+  }
+
+  function resetPractice() {
+    endVoiceInput()
+    releasePractice()
+    isSendingRef.current = false
+    setSessionStarted(false)
+    setPreference(undefined)
+    setMessages([])
+    setCorrections(null)
+    setShowChinese(false)
+    setShowHints(false)
+    setNextHints({ pillars: [], vocabulary: [] })
+    setIsLoading(false)
+    setIsSessionComplete(false)
+    setShowFinishSuggestion(false)
+    setShowOverlay(false)
+    window.speechSynthesis?.cancel()
+    setIsSpeaking(false)
+  }
 
   const handleSubmit = useCallback((e?: React.FormEvent) => {
     e?.preventDefault()
-    if (!sessionStarted) return
-    if (isListening) {
-      shouldSendOnEndRef.current = true
-      recognitionRef.current?.stop()
-      return
-    }
-    sendMessage(inputText)
+    if (!sessionStarted || isSessionComplete || voiceCapture.current) return
+    void sendMessage(inputText)
     setShowEmojiPicker(false)
-  }, [isListening, sessionStarted, inputText, sendMessage])
+  }, [sessionStarted, isSessionComplete, inputText, sendMessage])
 
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSubmit() }
@@ -682,6 +834,10 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
     return <div className="bg-[#f6f4ef] h-screen w-screen" />
   }
 
+  const assessment = assessPractice(scenario, messages, interrupted)
+  const conflict = taskResult !== 'not-assessed' && assessment.outcome !== 'not-assessed' &&
+    assessment.outcome !== taskResult
+
   /* ============================================================
      RENDER
      ============================================================ */
@@ -701,9 +857,7 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
             <div className="flex justify-start">
               <button onClick={() => {
                 if (sessionStarted) {
-                  setSessionStarted(false); setMessages([]); setCorrections(null); setShowChinese(false); setShowHints(false);
-                  setNextHints({ pillars: [], vocabulary: [] });
-                  setIsLoading(false); setIsSessionComplete(false); setShowFinishSuggestion(false); setShowOverlay(false); window.speechSynthesis.cancel()
+                  resetPractice()
                 } else {
                   router.push('/')
                 }
@@ -718,18 +872,20 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
             </div>
             <h1 className="text-2xl md:text-3xl font-black text-slate-900 tracking-widest uppercase text-center">AI Coach</h1>
             <div className="flex justify-end items-center gap-3">
+              {!sessionStarted && !demoMode && !isGenerating && <PracticeHistory resetSelection={() => setPreference(undefined)} choose={(id, selected, focus) => {
+                setScenario(SEED_SCENARIOS.find(item => item.id === id)!)
+                setPreference({ scene: id, adjustment: selected, focus })
+              }} />}
               {isSpeaking && (
                 <span className="flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-600">
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
                   Speaking
                 </span>
               )}
-              {sessionStarted && (
+              {sessionStarted && !demoMode && (
                 <button onClick={() => {
                   if (!scenario || isGenerating) return
-                  setSessionStarted(false); setMessages([]); setCorrections(null); setShowChinese(false); setShowHints(false);
-                  setNextHints({ pillars: [], vocabulary: [] });
-                  setIsLoading(false); setIsSessionComplete(false); setShowFinishSuggestion(false); setShowOverlay(false); window.speechSynthesis.cancel()
+                  resetPractice()
                   generateScenario(`similar to "${scenario.title}" (${scenario.badge}), same theme and difficulty`, scenario)
                 }}
                   className="rounded-full px-5 py-2 text-sm font-bold text-white transition-all duration-300 hover:scale-105 hover:shadow-[0_8px_28px_-8px_rgba(38,38,38,0.4)] active:scale-[0.95] shadow-md"
@@ -757,9 +913,18 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
         {/* ====== Main Content ====== */}
         {!sessionStarted ? (
           /* -------- HERO -------- */
-          <div key={heroKey} className="flex-1 flex min-h-0 pb-10">
-            <div className="w-full max-w-6xl mx-auto px-8 md:px-16 flex-1 flex flex-col justify-center">
+          <div key={heroKey} className="flex-1 flex min-h-0 overflow-y-auto pb-10">
+            <div className="w-full max-w-6xl mx-auto my-auto px-8 md:px-16 flex-1 flex flex-col">
 
+              {adjustment && <p className="mb-2 rounded-lg bg-teal-50 p-2 text-sm text-teal-900">
+                {adjustment === 'challenge' && 'Extra constraint · Justify your solution in one sentence.'}
+                {adjustment === 'repeat' && 'Same-level practice · Try a different way to express your solution.'}
+                {adjustment === 'briefing' && topicBrief(scenario.id)}
+                {preference?.focus && <span className="block">Retry goal {preference.focus} · {scenario.goals[preference.focus - 1]?.text}</span>}
+                <button onClick={() => setPreference(undefined)} className="ml-2 underline">Skip this time</button>
+              </p>}
+              {agent && <p className="mb-2 text-sm text-teal-800">Adaptive coaching trial · {scenario.mode ? 'Role · ' + scenario.mode : scenario.rubric ? 'On' : 'Standard practice for this scenario'}</p>}
+              {demoMode && <p className="mb-2 text-sm text-stone-600">Offline practice demo · second reply simulates missing feedback.</p>}
               {/* ---- AI Scene Search Bar ---- */}
               <div className="coach-search mb-8 flex items-center gap-3">
                 <div className="relative flex-1 flex items-center bg-white/80 backdrop-blur-sm rounded-xl shadow-[0_2px_12px_-4px_rgba(0,0,0,0.06)] border border-stone-200/50 transition-all duration-300 hover:bg-white hover:border-stone-300/60 hover:shadow-[0_8px_28px_-10px_rgba(0,0,0,0.12)] focus-within:bg-white focus-within:border-stone-300/70 focus-within:shadow-[0_4px_20px_-8px_rgba(0,0,0,0.12)]">
@@ -769,11 +934,11 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
                     onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (searchPrompt.trim()) generateScenario(searchPrompt) } }}
                     placeholder='Describe any scenario... 描述你想练习的场景 (e.g. "地铁退票" / "hotel noise complaint")'
                     className="flex-1 bg-transparent px-4 py-3 text-sm text-stone-700 placeholder:text-stone-400 outline-none min-w-0"
-                    disabled={isGenerating}
+                    disabled={demoMode || isGenerating}
                   />
                   <button
                     onClick={() => { if (searchPrompt.trim()) generateScenario(searchPrompt) }}
-                    disabled={!searchPrompt.trim() || isGenerating}
+                    disabled={demoMode || !searchPrompt.trim() || isGenerating}
                     className="shrink-0 mr-1.5 rounded-lg px-4 py-2 text-xs font-semibold tracking-wide transition-all duration-200 disabled:text-stone-300 disabled:bg-transparent bg-slate-900 text-white hover:bg-slate-800 hover:scale-105 hover:shadow-lg active:scale-[0.95] disabled:hover:scale-100 disabled:hover:shadow-none"
                   >
                     {isGenerating ? (
@@ -791,7 +956,7 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
                 </div>
                 <button
                   onClick={() => generateScenario('surprise me')}
-                  disabled={isGenerating}
+                  disabled={demoMode || isGenerating}
                   className="group shrink-0 bg-stone-200/70 hover:bg-stone-300/70 text-stone-600 rounded-xl px-4 py-3 text-sm font-medium transition-all duration-300 active:scale-[0.97] disabled:opacity-50 flex items-center gap-1.5 hover:scale-105 hover:shadow-md"
                 >
                   <span className="inline-block transition-all duration-500 group-hover:rotate-[360deg] group-hover:scale-125">🎲</span>
@@ -858,12 +1023,12 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
                 <div className="flex items-center gap-2 mb-4">
                   <span className="text-[10px] font-semibold uppercase tracking-[0.2em] text-stone-400">Recommended For You</span>
                   <span className="text-[10px] text-stone-300">✨</span>
-                  <button onClick={refreshRecommendations} disabled={recsLoading}
+                  <button onClick={refreshRecommendations} disabled={recsLoading || demoMode}
                     className="flex items-center gap-1 rounded-lg px-2 py-1 text-[10px] font-medium text-stone-400 hover:text-stone-600 hover:bg-stone-200/60 transition-all duration-200 active:scale-90 disabled:opacity-40">
                     <svg className={`h-3.5 w-3.5 ${recsLoading ? 'animate-spin' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                       <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182" />
                     </svg>
-                    Refresh
+                    {recommendations.length ? 'Refresh' : 'Get recommendations'}
                   </button>
                 </div>
                 <div className="transition-all duration-700 ease-out" style={{ opacity: recsLoading ? 0.3 : 1, transform: recsLoading ? 'translateY(4px)' : 'translateY(0)' }}>
@@ -1015,7 +1180,7 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
                             <span className="shrink-0 mt-0.5 flex h-5 w-5 items-center justify-center rounded-full text-[11px] font-bold bg-stone-100 text-stone-500">
                               {i + 1}
                             </span>
-                            <span>{showChinese ? goal.textZh : goal.text}</span>
+                            <span>{showChinese ? goal.textZh : goal.text}{goalStatus(i)}</span>
                           </div>
                         ))}
                       </div>
@@ -1026,10 +1191,10 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
                   <div className="sticky top-0 rounded-3xl border border-stone-200/60 bg-white/70 backdrop-blur-xl p-5 shadow-[0_2px_20px_-4px_rgba(0,0,0,0.06)] max-h-full overflow-y-auto">
 
                     {/* 📝 CORRECTIONS & SUGGESTIONS */}
-                    <div className="coach-panel-item mb-3">
-                      <p className="mb-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-stone-400">
+                    <details className="coach-panel-item mb-3">
+                      <summary className="cursor-pointer mb-2 text-[10px] font-semibold uppercase tracking-[0.2em] text-stone-400">
                         {corrections ? 'Corrections & Suggestions' : 'Feedback'}
-                      </p>
+                      </summary>
 
                       {!corrections ? (
                         <div className="flex flex-col items-center justify-center py-6 text-center">
@@ -1038,7 +1203,7 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
                               <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
                             </svg>
                           </div>
-                          <p className="text-xs text-stone-400 leading-relaxed">Start speaking to receive instant feedback.</p>
+                          <p className="text-xs text-stone-400 leading-relaxed">{feedbackUnavailable ? 'No teaching notes returned.' : messages.length > 1 ? 'No verified edit to show.' : 'Start speaking to receive instant feedback.'}</p>
                         </div>
                       ) : (
                         <div className="space-y-3">
@@ -1076,14 +1241,14 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
                           {/* Native Upgrade */}
                           {corrections.nativeUpgrade && (
                             <div className="rounded-xl bg-indigo-50/60 border border-indigo-200/40 p-3">
-                              <p className="text-[10px] font-semibold uppercase tracking-wider text-indigo-600 mb-1">✦ Native Upgrade</p>
+                              <p className="text-[10px] font-semibold uppercase tracking-wider text-indigo-600 mb-1">Optional phrasing</p>
                               <p className="text-sm font-medium text-stone-800">{corrections.nativeUpgrade.expression}</p>
                               <p className="text-[11px] text-stone-500 mt-1">{corrections.nativeUpgrade.why}</p>
                             </div>
                           )}
                         </div>
                       )}
-                    </div>
+                    </details>
 
                     {/* 💡 Hints */}
                     <div>
@@ -1103,7 +1268,7 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
                               <p className="text-[10px] text-stone-300 mb-1.5">(完整长句 · 可直接照读救场)</p>
                               <div className="space-y-1">
                                 {nextHints.pillars.map((s, i) => (
-                                  <div key={i} onClick={() => { setInputText(s); setShowHints(false); setTimeout(() => inputRef.current?.focus(), 100) }}
+                                  <div key={i} onClick={() => selectHint(s, true)}
                                     className="text-xs text-stone-700 bg-white border border-stone-200/60 rounded-lg px-3 py-2 hover:bg-amber-50/50 hover:border-amber-200/40 transition-colors cursor-pointer">
                                     💬 {s}
                                   </div>
@@ -1117,7 +1282,7 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
                               <p className="text-[10px] text-stone-300 mb-1.5">(地道短语弹药库 · 自由组句)</p>
                               <div className="flex flex-wrap gap-1.5">
                                 {nextHints.vocabulary.map((phrase, j) => (
-                                  <span key={j} onClick={() => { setInputText(phrase); setShowHints(false); setTimeout(() => inputRef.current?.focus(), 100) }}
+                                  <span key={j} onClick={() => selectHint(phrase)}
                                     className="text-xs text-stone-700 bg-amber-50/60 border border-amber-200/30 rounded-lg px-3 py-1.5 hover:bg-amber-100/50 transition-colors inline-flex items-center gap-1 cursor-pointer">
                                     <span>⚡</span> {phrase}
                                   </span>
@@ -1126,7 +1291,7 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
                             </div>
                           )}
                           {nextHints.pillars.length === 0 && nextHints.vocabulary.length === 0 && (
-                            <p className="text-xs text-stone-400">Start the conversation to receive live hints from AI.</p>
+                            <p className="text-xs text-stone-600">No hints are available for this reply.</p>
                           )}
                         </div>
                       )}
@@ -1138,8 +1303,20 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
             </div>
 
             {/* ========== Input Footer ========== */}
-            <footer className="shrink-0 w-full px-6 md:px-10 pb-6 pt-2">
+            <footer className="shrink-0 w-full px-6 pb-24 pt-2 md:px-10 lg:pb-6">
               <div className="mx-auto max-w-2xl">
+                {agent && currentDecision?.card && dismissedTurn !== currentDecision.turn && !isLoading && !isSessionComplete && (
+                  <aside className="mb-2 rounded-xl border border-teal-200 bg-teal-50 px-4 py-2 text-sm text-teal-950">
+                    <button type="button" onClick={() => setDismissedTurn(currentDecision.turn)} className="float-right text-xs underline">Hide note</button>
+                    <strong>{currentDecision.action === 'background' ? 'Background' : currentDecision.action === 'frame' ? 'Sentence frame' : 'Key words'} · Goal {currentDecision.target}</strong>
+                    <p>{currentDecision.card}</p>
+                  </aside>
+                )}
+                {isSessionComplete && sessionCompleteReason && <p role="status">{sessionCompleteReason}</p>}
+                {replyError && <p role="alert" className="mb-2 text-sm text-rose-700">{replyError}</p>}
+                {voiceError && <p role="alert" className="mb-2 text-sm text-rose-700">{voiceError}</p>}
+                {isFinalizingVoice && <p role="status" className="mb-2 text-sm text-stone-600">Finishing transcription…</p>}
+                {feedbackUnavailable && !isSessionComplete && <p role="status" className="mb-2 text-sm text-stone-600">Feedback unavailable for this turn. You can keep talking.</p>}
                 {/* View Results button — right aligned */}
                 {isSessionComplete && !showOverlay && (
                   <div className="mb-3 flex justify-end">
@@ -1151,13 +1328,22 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
                 )}
 
                 {/* Finish suggestion — user can keep chatting or end */}
-                {showFinishSuggestion && !isSessionComplete && (
+                {(showFinishSuggestion || summaryId || story) && !lost && !isSessionComplete && (
                   <div className="mb-3 flex items-center justify-between rounded-xl px-4 py-2.5"
                     style={{ backgroundColor: '#F8F6F4' }}>
                     <p className="text-xs" style={{ color: '#888888' }}>
-                      Scenario goals met — keep chatting or end the session
+                      {!showFinishSuggestion ? '' : currentDecision?.action === 'choice' ? 'Keep talking, open hints if available, or end here.' : 'You can wrap up now or keep chatting'}
                     </p>
-                    <button onClick={() => setIsSessionComplete(true)}
+                    <button onClick={() => {
+                      endVoiceInput()
+                      if (!demoMode && summaryId) {
+                        const ensureFinished = finishPractice(sessionId.current, issues)
+                        setReady(() => ensureFinished)
+                        sessionId.current = ''
+                      } else releasePractice()
+                      setMetrics(summarizePractice(opportunities.current.values()))
+                      setIsSessionComplete(true)
+                    }} disabled={isLoading || isListening || isFinalizingVoice}
                       className="rounded-lg px-3 py-1.5 text-xs font-medium text-white transition-all duration-200 hover:scale-105 hover:shadow-md active:scale-95"
                       style={{ backgroundColor: '#262626' }}>
                       End Session
@@ -1180,12 +1366,13 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
                     </div>
                   )}
                   <div className="relative flex-1 flex items-center bg-white/90 backdrop-blur-sm rounded-2xl shadow-lg border border-slate-200 shadow-slate-900/5 transition-all duration-300 hover:bg-white hover:border-stone-300/60 hover:shadow-[0_8px_32px_-10px_rgba(0,0,0,0.18)] focus-within:bg-white focus-within:border-stone-300/70 focus-within:shadow-[0_4px_24px_-8px_rgba(0,0,0,0.18)]">
-                    <button type="button" onClick={toggleListening}
+                    <button type="button" onClick={toggleListening} disabled={!!lost || isLoading || isSessionComplete || isFinalizingVoice}
                       className={`shrink-0 ml-3 p-2 rounded-xl transition-all duration-200 ${isListening ? 'bg-rose-100 text-rose-600 animate-pulse shadow-sm' : 'text-stone-400 hover:text-stone-600 hover:bg-stone-100/60'}`}
-                      title={isListening ? 'Stop recording' : 'Start voice input'}>
+                      aria-label={isListening ? 'Stop recording and send' : 'Start voice input'}
+                      title={isListening ? 'Stop recording and send' : 'Start voice input'}>
                       <MicIcon active={isListening} />
                     </button>
-                    <button type="button" onClick={() => setShowEmojiPicker((v) => !v)}
+                    <button type="button" onClick={() => setShowEmojiPicker((v) => !v)} disabled={!!lost || isLoading || isListening || isSessionComplete}
                       className="shrink-0 p-2 rounded-xl text-stone-400 hover:text-stone-600 hover:bg-stone-100/60 transition-all"
                       title="Emoji">
                       <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
@@ -1196,8 +1383,8 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
                       onChange={(e) => setInputText(e.target.value)} onKeyDown={handleKeyDown}
                       placeholder={isListening ? 'Listening...' : 'Type a message or click mic to speak...'}
                       className="flex-1 bg-transparent px-3 py-3.5 text-sm text-stone-800 placeholder:text-stone-400 outline-none min-w-0"
-                      disabled={isListening || isSessionComplete} />
-                    <button type="submit" disabled={!inputText.trim() || isListening || isSessionComplete}
+                      disabled={!!lost || isLoading || isListening || isSessionComplete} />
+                    <button type="submit" aria-label="Send message" disabled={!inputText.trim() || isLoading || isListening || isSessionComplete}
                       className={`shrink-0 mr-2 rounded-xl p-2.5 transition-all duration-200 ${inputText.trim() && !isListening ? 'bg-slate-900 text-white hover:bg-slate-800 hover:scale-110 active:scale-95 shadow-sm' : 'bg-stone-100 text-stone-300'}`}>
                       <SendIcon />
                     </button>
@@ -1209,27 +1396,95 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
             {/* ———— Scenario Clear Overlay ———— */}
             {showOverlay && (
               <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/10 backdrop-blur-[2px] animate-fade-in">
-                <div className="bg-white/95 backdrop-blur-xl rounded-3xl shadow-2xl border border-stone-200/60 p-8 max-w-md w-full mx-4 text-center animate-in">
+                <div className="bg-white/95 backdrop-blur-xl rounded-3xl shadow-2xl border border-stone-200/60 p-8 max-w-md max-h-[90vh] overflow-y-auto w-full mx-4 text-center animate-in">
                   <div className="text-4xl mb-3">🎬</div>
-                  <h2 className="text-2xl font-black text-slate-900">Scenario Clear!</h2>
-                  <p className="text-sm text-stone-500 mt-2 mb-6">You&apos;ve completed this conversation practice.</p>
+                  <h2 className="text-2xl font-black text-slate-900">Practice ended</h2>
 
+                  <div className="mb-4 space-y-1 text-left text-xs text-stone-600">
+                    <p>Hint access {formatPracticeRate(metrics.opened, metrics.available)}</p>
+                    <p>Hint selection {formatPracticeRate(metrics.selected, metrics.available)}</p>
+                    <p>Hint coverage {formatPracticeRate(metrics.available, metrics.total)}</p>
+                    <p>Automatic hints {metrics.autoShown}. Unavailable {metrics.unavailable.opening} opening, {metrics.unavailable['compact-screen']} compact screen, {metrics.unavailable['feedback-unavailable']} feedback failure, {metrics.unavailable.empty} empty.</p>
+                    <p>Access and selection use the opportunities with hints. Coverage uses all answered opportunities. Screen size and sample size affect these rates.</p>
+                  </div>
+                  <section aria-label="Practice evidence" className="mb-4 rounded-xl bg-slate-50 p-3 text-left text-xs text-slate-700">
+                    {story && <p className="mb-2">Fictional scenario · {story.result === 'achieved' ? 'practice goals met' : story.result}
+                      {story.evidence && <> · “{story.evidence}”</>} · Estimated from this dialogue, independent of English quality.</p>}
+                    <h3 className="text-sm font-semibold">Rule-based estimate · {outcomes[assessment.outcome]}</h3>
+                    <p className="mt-1">{assessment.count} answered turns · Highest hint use: {metrics.fullSentences ? 'Selected wording (full sentence)' : metrics.selected ? 'Selected wording (phrase)' : metrics.opened ? 'Viewed hints' : metrics.available ? 'No hints opened' : 'No accessible hints'}</p>
+                    <p>Only your replies count. Rules may miss other wording. Hint use does not determine proficiency.</p>
+                    {agent && decisions.length > 0 && (
+                      <details className="mt-2">
+                        <summary className="cursor-pointer font-semibold">Coaching history</summary>
+                        {decisions.map((step, i) => (
+                          <p key={step.turn}>Turn {step.turn} · {step.action} {step.target > 0 && step.action !== 'continue' ? '· Goal ' + step.target : ''}
+                            {step.askedGoal && ' · Prompted for goal ' + step.askedGoal + ' → ' + (decisions[i + 1]?.answerToQuestion ?? 'not observed')}
+                            {step.action === 'followup' && ' → ' + (decisions[i + 1]?.askedGoal ? 'applied' : decisions[i + 1]?.outcome ?? 'not observed')}
+                            {['phrase', 'frame', 'background'].includes(step.action) && ' → ' + (decisions[i + 1]?.outcome ?? 'not observed')}
+                          </p>
+                        ))}
+                      </details>
+                    )}
+                    {issues.length > 0 && <p className="mt-2">During practice · {issues.join(' · ')}</p>}
+                    {interrupted && <p>Interrupted practice. Review individual turns below.</p>}
+                    {conflict && <p role="status" className="mt-2 font-semibold text-amber-800">Review needed · Your assessment differs from the estimate. Both are shown.</p>}
+                  </section>
+                  <label className="mb-4 block text-left text-sm">
+                    Task outcome (self-assessed)
+                    <span className="mt-1 block text-xs text-stone-600">Use your conversation as evidence. Choose achieved for all goals, partial for some, or not achieved for none. Choose unable to assess if the evidence is missing.</span>
+                    <select value={taskResult} onChange={event => setTaskResult(event.target.value)} className="mt-1 block w-full rounded-lg border p-2">
+                      <option value="not-assessed">Unable to assess</option>
+                      <option value="achieved">Achieved</option>
+                      <option value="partial">Partially achieved</option>
+                      <option value="unachieved">Not achieved</option>
+                    </select>
+                  </label>
+                  {scenario.rubric && (
+                    <p className="mb-3 text-left text-xs text-stone-600">
+                      Preset difficulty: {scenario.rubric.difficulty} ({scenario.rubric.version}) · {scenario.rubric.factors.join(', ')}
+                    </p>
+                  )}
+                  <details className="mb-4 text-left text-xs text-stone-700">
+                    <summary className="cursor-pointer font-semibold">Practice context · optional</summary>
+                    {([
+                      ['background', 'Topic knowledge', ['New to this topic', 'Some background', 'Experienced']],
+                      ['familiarity', 'Scenario familiarity', ['First encounter', 'Practiced before', 'Very familiar']],
+                      ['obstacle', 'Main difficulty', ['Finding the words', 'Topic knowledge', 'Both', 'Technical interruption', 'None']],
+                    ] as const).map(([key, label, options]) => (
+                      <label key={key} className="mt-3 block">{label}
+                        <select value={context[key]} onChange={event => setContext({ ...context, [key]: event.target.value })}
+                          className="mt-1 block w-full rounded-lg border p-2">
+                          <option value="">Unspecified</option>
+                          {options.map(option => <option key={option}>{option}</option>)}
+                        </select>
+                      </label>
+                    ))}
+                  </details>
+                  {ready && summaryId && !demoMode && !interrupted && (
+                    <SavePractice id={summaryId} ready={ready} review={{ ...context, self: taskResult as Review['self'] }} />
+                  )}
                   {/* Mission Goals Summary */}
                   {scenario.goals && (
                     <div className="bg-emerald-50/60 rounded-2xl border border-emerald-200/30 p-4 mb-4 text-left">
                       <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-stone-400 mb-2">🏆 Mission Goals</p>
                       {scenario.goals.map((goal, i) => (
-                        <p key={i} className="text-xs text-stone-500 mb-1 last:mb-0">
-                          ○ {goal.text}
-                        </p>
+                        <div key={i} className="mb-2 text-xs text-stone-600 last:mb-0">
+                          <p className="font-medium">{goal.text}{goalStatus(i)}</p>
+                          {goal.evidence && <p className="mt-1 text-stone-500">Criterion · {goal.evidence}</p>}
+                          {assessment.evidence[i] ? (
+                            <blockquote className="my-2 break-words border-l-2 border-emerald-500 pl-2 text-slate-900">
+                              Turn {assessment.evidence[i].turn} · “{assessment.evidence[i].quote}”
+                            </blockquote>
+                          ) : <p className="mt-1 italic">{scenario.rubric ? 'No matching reply found' : 'Self-review only'}</p>}
+                        </div>
                       ))}
                     </div>
                   )}
 
-                  {/* Corrections Summary */}
+                  {/* Latest reply · suggested corrections */}
                   {corrections && corrections.auditDetails.length > 0 && (
                     <div className="bg-amber-50/60 rounded-2xl border border-amber-200/30 p-4 mb-6 text-left">
-                      <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-stone-400 mb-3">Corrections Summary</p>
+                      <p className="text-[10px] font-semibold uppercase tracking-[0.2em] text-stone-400 mb-3">Latest reply · suggested corrections</p>
                       {corrections.auditDetails.map((item, i) => (
                         <div key={i} className="mb-2 last:mb-0 text-xs">
                           <span className="text-rose-500 line-through">{item.wrong}</span>
@@ -1242,21 +1497,15 @@ function pickThemeStyle(scenario: ScenarioSeed): ThemeStyle {
                   )}
 
                   <div className="flex flex-col gap-2">
-                    <button onClick={() => {
-                      setSessionStarted(false); setMessages([]); setCorrections(null); setShowChinese(false);
-                      setShowHints(false); setNextHints({ pillars: [], vocabulary: [] });
-                      setIsLoading(false);
-                      setIsSessionComplete(false); setShowFinishSuggestion(false); setShowOverlay(false); window.speechSynthesis.cancel()
-                    }}
+                    <button onClick={resetPractice}
                       className="w-full bg-slate-900 text-white rounded-xl px-5 py-3 font-bold tracking-wide hover:bg-slate-800 transition-all active:scale-[0.97]">
-                      Try Another Scenario 🎲
+                      Practice This Scenario Again
                     </button>
                     <button onClick={() => {
-                      setSessionStarted(false); setMessages([]); setCorrections(null); setShowChinese(false);
-                      setShowHints(false); setNextHints({ pillars: [], vocabulary: [] });
-                      setIsLoading(false);
-                      setIsSessionComplete(false); setShowFinishSuggestion(false); setShowOverlay(false); window.speechSynthesis.cancel()
-                      setScenario(SEED_SCENARIOS[Math.floor(Math.random() * SEED_SCENARIOS.length)])
+                      resetPractice()
+                      const demoIds = [...DEMO_SCENARIO_IDS.values()]
+                      const candidates = SEED_SCENARIOS.filter(seed => seed.id !== scenario.id && (!demoMode || demoIds.includes(seed.id)))
+                      setScenario(candidates[Math.floor(Math.random() * candidates.length)])
                     }}
                       className="w-full bg-stone-100 text-stone-600 rounded-xl px-5 py-3 font-medium hover:bg-stone-200 transition-all active:scale-[0.97]">
                       Shuffle to Next → 换一个 🎲

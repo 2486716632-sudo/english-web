@@ -33,6 +33,7 @@ export interface DeepSeekAdapterOptions {
    * 由 provider 返回 401（归一化为 `auth_error`）。
    * pre-flight 配置校验属于 Phase 9 的安全边界加固，不在 Phase 3 改变错误面。
    */
+  thinking?: boolean
   apiKey: string | undefined
   baseUrl?: string
   defaultModel?: string
@@ -43,11 +44,13 @@ export interface DeepSeekAdapterOptions {
 export class DeepSeekAdapter implements AIProviderAdapter {
   readonly provider = DEEPSEEK_PROVIDER
   readonly defaultModel: string
+  private readonly thinking?: boolean
   private readonly apiKey: string | undefined
   private readonly baseUrl: string
   private readonly fetchImpl: typeof fetch
 
   constructor(options: DeepSeekAdapterOptions) {
+    this.thinking = options.thinking
     this.apiKey = options.apiKey
     this.baseUrl = options.baseUrl || DEEPSEEK_DEFAULT_BASE_URL
     this.defaultModel = options.defaultModel || DEEPSEEK_DEFAULT_MODEL
@@ -59,6 +62,7 @@ export class DeepSeekAdapter implements AIProviderAdapter {
       model: request.model,
       messages: request.messages,
     }
+    if (this.thinking !== undefined) body.thinking = { type: this.thinking ? 'enabled' : 'disabled' }
     if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens
     if (request.temperature !== undefined) body.temperature = request.temperature
     if (request.jsonObject) body.response_format = { type: 'json_object' }
